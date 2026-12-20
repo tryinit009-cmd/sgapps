@@ -107,15 +107,12 @@ jobs:
         env:
           APP_VERSION_NAME: ${{ steps.version.outputs.name }}
           APP_VERSION_CODE: ${{ steps.version.outputs.code }}
-          KEYSTORE_PATH: ${{ steps.signing.outputs.keystore_path }}
+          RELEASE_KEYSTORE_PATH: ${{ steps.signing.outputs.keystore_path }}
           STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
           BUILD_MODE: ${{ steps.signing.outputs.mode }}
           VERSION_TAG: ${{ steps.version.outputs.tag }}
         run: |
-          export STORE_PASSWORD="$(printf '%s' "$STORE_PASSWORD" | tr -d '\r\n')"
-          export KEY_PASSWORD="$(printf '%s' "$KEY_PASSWORD" | tr -d '\r\n')"
-
           if [[ -f ./gradlew && -f ./gradle/wrapper/gradle-wrapper.jar ]]; then
             sed -i 's/\r$//' ./gradlew || true
             chmod +x ./gradlew
@@ -125,9 +122,13 @@ jobs:
           fi
 
           if [[ "$BUILD_MODE" == "release" ]]; then
+            export KEYSTORE_PATH="$RELEASE_KEYSTORE_PATH"
+            export STORE_PASSWORD="$(printf '%s' "$STORE_PASSWORD" | tr -d '\r\n')"
+            export KEY_PASSWORD="$(printf '%s' "$KEY_PASSWORD" | tr -d '\r\n')"
             $GRADLE_CMD :app:assembleRelease --no-daemon --stacktrace -Dorg.gradle.jvmargs="-Xmx3g -Dfile.encoding=UTF-8"
             cp app/build/outputs/apk/release/app-release.apk "WebApp-${VERSION_TAG}.apk"
           else
+            unset KEYSTORE_PATH STORE_PASSWORD KEY_PASSWORD
             $GRADLE_CMD :app:assembleDebug --no-daemon --stacktrace -Dorg.gradle.jvmargs="-Xmx3g -Dfile.encoding=UTF-8"
             cp app/build/outputs/apk/debug/app-debug.apk "WebApp-${VERSION_TAG}.apk"
           fi
