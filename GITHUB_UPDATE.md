@@ -1,42 +1,29 @@
-# Panduan Build & Update Otomatis APK di GitHub
+# Panduan Build & Update Otomatis APK di GitHub (100% Cloud)
 
-Proyek ini sudah dilengkapi workflow **GitHub Actions** (`.github/workflows/build-apk.yml`) dan pengecek pembaruan otomatis di dalam aplikasi (`GitHubUpdateChecker.kt`).
+Repositori yang sudah terhubung di `app/src/main/java/com/example/AppConfig.kt`:
+- `GITHUB_OWNER`: `tryinit009-cmd`
+- `GITHUB_REPO`: `sgapps`
 
-## 1. Hubungkan Aplikasi ke Repositori GitHub Anda
-Buka `app/src/main/java/com/example/AppConfig.kt`, lalu isi:
+Anda **tidak perlu laptop**, cukup gunakan browser di HP/tablet.
 
-```kotlin
-const val GITHUB_OWNER: String = "username-github-anda"
-const val GITHUB_REPO: String = "nama-repo-anda"
-```
+## 1. Kirim Proyek ke GitHub
+Dari Google AI Studio, kirim proyek ini ke repositori `https://github.com/tryinit009-cmd/sgapps` lewat menu **Settings → GitHub**.
 
-Setelah di-push ke GitHub, aplikasi akan otomatis mengecek rilis terbaru dari:
-`https://api.github.com/repos/{GITHUB_OWNER}/{GITHUB_REPO}/releases/latest`
+## 2. Buat Signing Keystore 100% di Cloud (Sekali Saja)
+Supaya setiap APK baru bisa langsung dipasang menimpa versi lama tanpa uninstall:
 
-## 2. Signing Konsisten (Wajib agar Update Bisa Menimpa Versi Lama)
-Supaya APK baru bisa langsung dipasang di atas APK lama tanpa uninstall:
+1. Di GitHub repo, buka **Settings → General → Danger Zone → Change repository visibility**, lalu ubah sementara ke **Private** *(workflow otomatis menolak berjalan di repo Public agar kunci Anda tetap aman)*.
+2. Buka tab **Actions → Generate Signing Keystore (Cloud) → Run workflow**.
+3. Setelah selesai, unduh artifact **`keystore-secrets-TEMP`** dari halaman run tersebut dan buka file `github-secrets.txt`.
+4. Buka **Settings → Secrets and variables → Actions → New repository secret**, lalu masukkan 3 secret sesuai isi file:
+   - `KEYSTORE_BASE64`
+   - `STORE_PASSWORD`
+   - `KEY_PASSWORD`
+5. **Hapus artifact `keystore-secrets-TEMP`** segera setelah ketiga secret tersimpan.
+6. Kembalikan visibilitas repo ke **Public** agar aplikasi di HP bisa mengecek & mengunduh update dari GitHub Releases tanpa token.
 
-1. Buat keystore release sekali saja di komputer Anda (atau pakai yang sudah ada):
-   ```bash
-   keytool -genkeypair -v -keystore my-upload-key.jks -alias upload -keyalg RSA -keysize 2048 -validity 10000
-   ```
-2. Konversi keystore ke base64:
-   - Linux/macOS: `base64 -w 0 my-upload-key.jks` (macOS: `base64 -i my-upload-key.jks | tr -d '\n'`)
-   - Windows (PowerShell): `[Convert]::ToBase64String([IO.File]::ReadAllBytes("my-upload-key.jks"))`
-3. Di GitHub repo, buka **Settings → Secrets and variables → Actions → New repository secret**, lalu tambahkan:
-   - `KEYSTORE_BASE64`: isi hasil base64
-   - `STORE_PASSWORD`: password keystore Anda
-   - `KEY_PASSWORD`: password alias `upload`
-
-*(Jika secret belum diisi, GitHub Actions tetap berhasil membuat APK versi debug sebagai pengujian awal. Agar update debug juga konsisten, Anda bisa menyimpan `DEBUG_KEYSTORE_BASE64`.)*
-
-## 3. Cara Merilis Versi Baru
-- **Otomatis saat push** ke branch `main`/`master` (membuat tag `v1.0.<run_number>`).
-- **Atau buat tag versi** khusus:
-  ```bash
-  git tag v1.1.0
-  git push origin v1.1.0
-  ```
-- **Atau manual** dari tab **Actions → Build & Release APK → Run workflow**.
-
-Setiap rilis baru otomatis mengunggah file `WebApp-vX.Y.Z.apk` ke **GitHub Releases**, dan pengguna aplikasi akan melihat dialog **Pembaruan Tersedia** untuk mengunduhnya.
+## 3. Build & Update Otomatis
+Setelah selesai, semuanya berjalan otomatis di cloud:
+- Setiap Anda push perubahan ke branch `main`/`master` atau membuat tag versi (misalnya `v1.1.0`), **Build & Release APK** otomatis membuat APK rilis bertanda tangan dan menerbitkannya di **GitHub Releases**.
+- Anda juga bisa memicu build manual dari browser lewat tab **Actions → Build & Release APK → Run workflow**.
+- Saat pengguna membuka aplikasi, dialog **Pembaruan Tersedia** akan muncul otomatis jika ada rilis baru.

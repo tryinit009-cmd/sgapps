@@ -120,3 +120,20 @@ jobs:
           name: WebApp ${{ steps.version.outputs.tag }}
           generate_release_notes: true
           files: WebApp-${{ steps.version.outputs.tag }}.apk
+
+      - name: Write build summary
+        shell: bash
+        run: |
+          if [[ "${{ steps.signing.outputs.mode }}" == "release" ]]; then
+            echo "### APK Rilis Bertanda Tangan Berhasil Dibuat (${{ steps.version.outputs.tag }})" >> "$GITHUB_STEP_SUMMARY"
+            echo "APK ini menggunakan signing secret tetap sehingga pembaruan dapat langsung menimpa versi sebelumnya." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "### APK Debug Berhasil Dibuat (${{ steps.version.outputs.tag }})" >> "$GITHUB_STEP_SUMMARY"
+            echo "> **Catatan:** Signing secrets (\`KEYSTORE_BASE64\`, \`STORE_PASSWORD\`, \`KEY_PASSWORD\`) belum dipasang. Jalankan workflow **Generate Signing Keystore (Cloud)** terlebih dahulu agar pembaruan APK berikutnya dapat menimpa versi sebelumnya." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Remove temporary keystore from runner
+        if: always()
+        shell: bash
+        run: rm -f my-upload-key.jks
+
