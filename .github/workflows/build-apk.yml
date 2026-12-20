@@ -25,14 +25,26 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Set up JDK 17
+      - name: Set up JDK 21
         uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: "17"
+          java-version: "21"
 
-      - name: Set up Gradle
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android SDK Platform 36.1 & Build Tools
+        shell: bash
+        run: |
+          yes | sdkmanager --licenses > /dev/null 2>&1 || true
+          sdkmanager "platform-tools" "build-tools;36.0.0" "platforms;android-36.1" || \
+            sdkmanager "platform-tools" "build-tools;36.0.0" "platforms;android-36"
+
+      - name: Set up Gradle 9.3.1
         uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "9.3.1"
 
       - name: Determine release version
         id: version
@@ -62,15 +74,22 @@ jobs:
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
           DEBUG_KEYSTORE_BASE64: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
         run: |
-          if [[ -n "$KEYSTORE_BASE64" && -n "$STORE_PASSWORD" && -n "$KEY_PASSWORD" ]]; then
-            echo "$KEYSTORE_BASE64" | base64 --decode > my-upload-key.jks
+          CLEAN_STORE_PASS="$(printf '%s' "$STORE_PASSWORD" | tr -d '\r\n')"
+          CLEAN_KEY_PASS="$(printf '%s' "$KEY_PASSWORD" | tr -d '\r\n')"
+
+          if [[ -n "$KEYSTORE_BASE64" && -n "$CLEAN_STORE_PASS" && -n "$CLEAN_KEY_PASS" ]]; then
+            printf '%s' "$KEYSTORE_BASE64" | tr -d '[:space:]' | base64 --decode > my-upload-key.jks
+            if ! keytool -list -keystore my-upload-key.jks -storepass "$CLEAN_STORE_PASS" -alias upload > /dev/null 2>&1; then
+              echo "::error::KEYSTORE_BASE64, STORE_PASSWORD, atau KEY_PASSWORD tidak valid (pastikan alias keystore adalah 'upload' dan tidak ada spasi tambahan)."
+              exit 1
+            fi
             echo "mode=release" >> "$GITHUB_OUTPUT"
             echo "keystore_path=${GITHUB_WORKSPACE}/my-upload-key.jks" >> "$GITHUB_OUTPUT"
           else
             if [[ -n "$DEBUG_KEYSTORE_BASE64" ]]; then
-              echo "$DEBUG_KEYSTORE_BASE64" | base64 --decode > debug.keystore
+              printf '%s' "$DEBUG_KEYSTORE_BASE64" | tr -d '[:space:]' | base64 --decode > debug.keystore
             elif [[ ! -f debug.keystore ]]; then
-              keytool -genkeypair -v \
+              keytool -genkeypair -noprompt \
                 -keystore debug.keystore \
                 -storepass android \
                 -alias androiddebugkey \
@@ -91,20 +110,26 @@ jobs:
           KEYSTORE_PATH: ${{ steps.signing.outputs.keystore_path }}
           STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          BUILD_MODE: ${{ steps.signing.outputs.mode }}
+          VERSION_TAG: ${{ steps.version.outputs.tag }}
         run: |
-          if [[ -f ./gradlew ]]; then
+          export STORE_PASSWORD="$(printf '%s' "$STORE_PASSWORD" | tr -d '\r\n')"
+          export KEY_PASSWORD="$(printf '%s' "$KEY_PASSWORD" | tr -d '\r\n')"
+
+          if [[ -f ./gradlew && -f ./gradle/wrapper/gradle-wrapper.jar ]]; then
+            sed -i 's/\r$//' ./gradlew || true
             chmod +x ./gradlew
             GRADLE_CMD="./gradlew"
           else
             GRADLE_CMD="gradle"
           fi
 
-          if [[ "${{ steps.signing.outputs.mode }}" == "release" ]]; then
-            $GRADLE_CMD :app:assembleRelease --no-daemon
-            cp app/build/outputs/apk/release/app-release.apk "WebApp-${{ steps.version.outputs.tag }}.apk"
+          if [[ "$BUILD_MODE" == "release" ]]; then
+            $GRADLE_CMD :app:assembleRelease --no-daemon --stacktrace -Dorg.gradle.jvmargs="-Xmx3g -Dfile.encoding=UTF-8"
+            cp app/build/outputs/apk/release/app-release.apk "WebApp-${VERSION_TAG}.apk"
           else
-            $GRADLE_CMD :app:assembleDebug --no-daemon
-            cp app/build/outputs/apk/debug/app-debug.apk "WebApp-${{ steps.version.outputs.tag }}.apk"
+            $GRADLE_CMD :app:assembleDebug --no-daemon --stacktrace -Dorg.gradle.jvmargs="-Xmx3g -Dfile.encoding=UTF-8"
+            cp app/build/outputs/apk/debug/app-debug.apk "WebApp-${VERSION_TAG}.apk"
           fi
 
       - name: Upload APK workflow artifact
@@ -112,6 +137,7 @@ jobs:
         with:
           name: WebApp-${{ steps.version.outputs.tag }}
           path: WebApp-${{ steps.version.outputs.tag }}.apk
+          if-no-files-found: error
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
@@ -119,16 +145,21 @@ jobs:
           tag_name: ${{ steps.version.outputs.tag }}
           name: WebApp ${{ steps.version.outputs.tag }}
           generate_release_notes: true
+          make_latest: "true"
+          fail_on_unmatched_files: true
           files: WebApp-${{ steps.version.outputs.tag }}.apk
 
       - name: Write build summary
         shell: bash
+        env:
+          BUILD_MODE: ${{ steps.signing.outputs.mode }}
+          VERSION_TAG: ${{ steps.version.outputs.tag }}
         run: |
-          if [[ "${{ steps.signing.outputs.mode }}" == "release" ]]; then
-            echo "### APK Rilis Bertanda Tangan Berhasil Dibuat (${{ steps.version.outputs.tag }})" >> "$GITHUB_STEP_SUMMARY"
+          if [[ "$BUILD_MODE" == "release" ]]; then
+            echo "### APK Rilis Bertanda Tangan Berhasil Dibuat (${VERSION_TAG})" >> "$GITHUB_STEP_SUMMARY"
             echo "APK ini menggunakan signing secret tetap sehingga pembaruan dapat langsung menimpa versi sebelumnya." >> "$GITHUB_STEP_SUMMARY"
           else
-            echo "### APK Debug Berhasil Dibuat (${{ steps.version.outputs.tag }})" >> "$GITHUB_STEP_SUMMARY"
+            echo "### APK Debug Berhasil Dibuat (${VERSION_TAG})" >> "$GITHUB_STEP_SUMMARY"
             echo "> **Catatan:** Signing secrets (\`KEYSTORE_BASE64\`, \`STORE_PASSWORD\`, \`KEY_PASSWORD\`) belum dipasang. Jalankan workflow **Generate Signing Keystore (Cloud)** terlebih dahulu agar pembaruan APK berikutnya dapat menimpa versi sebelumnya." >> "$GITHUB_STEP_SUMMARY"
           fi
 
@@ -136,4 +167,3 @@ jobs:
         if: always()
         shell: bash
         run: rm -f my-upload-key.jks
-
