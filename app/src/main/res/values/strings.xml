@@ -1,0 +1,35 @@
+<resources>
+    <string name="app_name">WebApp</string>
+    <string name="press_back_again_to_exit">Tekan sekali lagi untuk keluar</string>
+    <string name="error_title">Gagal Memuat Halaman</string>
+    <string name="error_ssl_title">Koneksi Tidak Aman (SSL)</string>
+    <string name="error_default_message">Periksa koneksi internet Anda lalu coba muat ulang halaman.</string>
+    <string name="error_renderer_crashed">Tampilan halaman berhenti merespons karena keterbatasan memori atau grafis perangkat. Tekan Coba lagi untuk memuat ulang.</string>
+    <string name="error_ssl_message">Sertifikat keamanan SSL situs ini tidak valid. Koneksi dibatalkan demi keamanan Anda.</string>
+    <string name="error_https_only">Hanya tautan HTTPS yang diizinkan.</string>
+    <string name="retry">Coba lagi</string>
+    <string name="loading_app">Memuat halaman…</string>
+    <string name="menu_open">Buka menu navigasi</string>
+    <string name="menu_close">Tutup menu navigasi</string>
+    <string name="nav_back">Back</string>
+    <string name="nav_forward">Forward</string>
+    <string name="nav_home">Home</string>
+    <string name="nav_refresh">Refresh</string>
+    <string name="nav_exit">Exit</string>
+    <string name="exit_dialog_title">Keluar Aplikasi?</string>
+    <string name="exit_dialog_message">Apakah Anda yakin ingin menutup aplikasi ini?</string>
+    <string name="exit_confirm">Keluar</string>
+    <string name="cancel">Batal</string>
+    <string name="downloading_file">Mengunduh %1$s…</string>
+    <string name="download_failed">Gagal mengunduh file</string>
+    <string name="external_app_unavailable">Aplikasi tujuan tidak ditemukan</string>
+    <string name="pull_to_refresh">Tarik untuk memuat ulang</string>
+    <string name="release_to_refresh">Lepas untuk memuat ulang</string>
+    <string name="refreshing">Memuat ulang…</string>
+    <string name="update_available_title">Pembaruan Tersedia</string>
+    <string name="update_available_version">Versi %1$s → %2$s</string>
+    <string name="update_default_notes">Versi terbaru aplikasi siap diunduh dari GitHub Releases.</string>
+    <string name="update_download">Unduh Update</string>
+    <string name="update_later">Nanti</string>
+    <string name="update_open_failed">Gagal membuka tautan pembaruan</string>
+</resources>
