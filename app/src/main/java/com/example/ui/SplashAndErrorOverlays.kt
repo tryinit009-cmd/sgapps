@@ -79,16 +79,16 @@ fun SplashScreenOverlay(
         verticalArrangement = Arrangement.Center,
       ) {
         Surface(
-          modifier = Modifier.size(104.dp),
+          modifier = Modifier.size(108.dp),
           shape = RoundedCornerShape(28.dp),
-          shadowElevation = 16.dp,
-          color = Color(0xFF09726B),
+          shadowElevation = 18.dp,
+          color = Color.White,
         ) {
           Image(
             painter = painterResource(id = R.drawable.img_launcher_foreground),
             contentDescription = stringResource(R.string.app_name),
-            contentScale = ContentScale.Crop,
-            modifier = Modifier.fillMaxSize(),
+            contentScale = ContentScale.Fit,
+            modifier = Modifier.fillMaxSize().padding(6.dp),
           )
         }
         Spacer(modifier = Modifier.height(24.dp))

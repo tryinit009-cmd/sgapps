@@ -26,14 +26,16 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.displayCutout
+import androidx.compose.foundation.layout.exclude
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.imeAnimationTarget
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.union
@@ -81,7 +83,9 @@ import com.example.webview.BackPressController
 import com.example.webview.NavigationDecision
 import com.example.webview.PullToRefreshWebContainer
 import com.example.webview.WebSecurityPolicy
+import kotlinx.coroutines.flow.StateFlow
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun WebAppScreen(
   viewModel: WebAppViewModel = viewModel(),
@@ -444,6 +448,8 @@ fun WebAppScreen(
         WebPaneSlot(
           paneId = PaneId.PRIMARY,
           paneState = uiState.primaryPane,
+          progressFlow = viewModel.progressFlow(PaneId.PRIMARY),
+          pullFlow = viewModel.pullFlow(PaneId.PRIMARY),
           isSplashVisible = uiState.isSplashVisible,
           isSplitScreen = uiState.isSplitScreen,
           isActivePane = uiState.activePane == PaneId.PRIMARY,
@@ -471,6 +477,8 @@ fun WebAppScreen(
         WebPaneSlot(
           paneId = PaneId.SECONDARY,
           paneState = uiState.secondaryPane,
+          progressFlow = viewModel.progressFlow(PaneId.SECONDARY),
+          pullFlow = viewModel.pullFlow(PaneId.SECONDARY),
           isSplashVisible = false,
           isSplitScreen = true,
           isActivePane = uiState.activePane == PaneId.SECONDARY,
@@ -492,7 +500,10 @@ fun WebAppScreen(
       }
     }
 
-  // Ukur orientasi di luar imePadding agar munculnya keyboard di potret tidak membalik layout split
+  // Ukur orientasi di luar inset keyboard agar munculnya keyboard di potret tidak membalik layout split.
+  // imeAnimationTarget hanya memicu 1x resize WebView ke ukuran akhir keyboard (tanpa patah-patah per frame).
+  val imeTargetInsets = WindowInsets.imeAnimationTarget.exclude(staticInsets)
+
   BoxWithConstraints(
     modifier =
       Modifier
@@ -503,7 +514,7 @@ fun WebAppScreen(
     val isHorizontalSplit = maxWidth > maxHeight
     val dividerSizeDp = 48.dp
 
-    Box(modifier = Modifier.fillMaxSize().imePadding()) {
+    Box(modifier = Modifier.fillMaxSize().windowInsetsPadding(imeTargetInsets)) {
       // 1. Area WebView Tunggal atau Split Screen Adaptif
       BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val density = LocalDensity.current
@@ -652,6 +663,8 @@ fun WebAppScreen(
 private fun WebPaneSlot(
   paneId: PaneId,
   paneState: WebPaneState,
+  progressFlow: StateFlow<Int>,
+  pullFlow: StateFlow<PanePullState>,
   isSplashVisible: Boolean,
   isSplitScreen: Boolean,
   isActivePane: Boolean,
@@ -702,16 +715,15 @@ private fun WebPaneSlot(
     }
 
     TopProgressBar(
-      visible = paneState.isLoading && paneState.progress in 1..99 && !isSplashVisible,
-      progress = paneState.progress,
+      isLoading = paneState.isLoading && !isSplashVisible,
+      progressFlow = progressFlow,
       color = accentColor,
       modifier = Modifier.align(Alignment.TopCenter),
     )
 
     PullRefreshBadge(
       isRefreshing = paneState.isPullRefreshing,
-      pullOffsetPx = paneState.pullOffsetPx,
-      pullFraction = paneState.pullFraction,
+      pullFlow = pullFlow,
       accentColor = accentColor,
       modifier = Modifier.align(Alignment.TopCenter),
     )
@@ -731,13 +743,14 @@ private fun WebPaneSlot(
 
 @Composable
 private fun TopProgressBar(
-  visible: Boolean,
-  progress: Int,
+  isLoading: Boolean,
+  progressFlow: StateFlow<Int>,
   color: Color,
   modifier: Modifier = Modifier,
 ) {
+  val progress by progressFlow.collectAsStateWithLifecycle()
   AnimatedVisibility(
-    visible = visible,
+    visible = isLoading && progress in 1..99,
     enter = fadeIn(),
     exit = fadeOut(),
     modifier = modifier,
@@ -754,14 +767,15 @@ private fun TopProgressBar(
 @Composable
 private fun PullRefreshBadge(
   isRefreshing: Boolean,
-  pullOffsetPx: Float,
-  pullFraction: Float,
+  pullFlow: StateFlow<PanePullState>,
   accentColor: Color,
   modifier: Modifier = Modifier,
 ) {
-  if (!isRefreshing && pullOffsetPx <= 6f) return
+  val pullState by pullFlow.collectAsStateWithLifecycle()
+  if (!isRefreshing && pullState.offsetPx <= 6f) return
   val density = LocalDensity.current
-  val indicatorYPx = if (isRefreshing) with(density) { 18.dp.toPx() } else pullOffsetPx * 0.55f
+  val indicatorYPx = if (isRefreshing) with(density) { 18.dp.toPx() } else pullState.offsetPx * 0.55f
+  val pullFraction = pullState.fraction
   val badgeAlpha = if (isRefreshing) 1f else pullFraction.coerceIn(0.25f, 1f)
 
   Surface(

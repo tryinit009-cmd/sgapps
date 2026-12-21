@@ -22,6 +22,6 @@ dependencyResolutionManagement {
   }
 }
 
-rootProject.name = "WebApp"
+rootProject.name = "SGApps"
 
 include(":app")

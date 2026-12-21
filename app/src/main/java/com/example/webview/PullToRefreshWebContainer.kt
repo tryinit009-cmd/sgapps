@@ -47,7 +47,7 @@ class AppWebView(context: Context) : WebView(context) {
     }
 
   init {
-    setLayerType(View.LAYER_TYPE_HARDWARE, null)
+    // Biarkan default LAYER_TYPE_NONE agar Chromium memakai compositor hardware native tanpa double-buffer
     overScrollMode = View.OVER_SCROLL_NEVER
     isFocusable = true
     isFocusableInTouchMode = true
@@ -112,6 +112,7 @@ class AppWebView(context: Context) : WebView(context) {
     private val PAGE_HELPERS_JS =
       """
       (function() {
+        var themeTimer = null;
         function emitThemeColor() {
           try {
             var meta = document.querySelector('meta[name="theme-color"]');
@@ -123,6 +124,13 @@ class AppWebView(context: Context) : WebView(context) {
               }
             }
           } catch (_) {}
+        }
+        function scheduleThemeEmit() {
+          if (themeTimer !== null) return;
+          themeTimer = window.setTimeout(function() {
+            themeTimer = null;
+            emitThemeColor();
+          }, 150);
         }
         emitThemeColor();
         if (window.__appScrollDetectorInstalled) return;
@@ -158,15 +166,18 @@ class AppWebView(context: Context) : WebView(context) {
         document.addEventListener('touchstart', function(e) {
           try {
             var canPull = checkCanPull(e.target);
-            if (window.$BRIDGE_NAME && window.$BRIDGE_NAME.setCanPullToRefresh) {
-              window.$BRIDGE_NAME.setCanPullToRefresh(canPull);
+            if (canPull !== window.__lastCanPull) {
+              window.__lastCanPull = canPull;
+              if (window.$BRIDGE_NAME && window.$BRIDGE_NAME.setCanPullToRefresh) {
+                window.$BRIDGE_NAME.setCanPullToRefresh(canPull);
+              }
             }
           } catch (_) {}
         }, { passive: true, capture: true });
 
         try {
           if (document.head && typeof MutationObserver !== 'undefined') {
-            var observer = new MutationObserver(emitThemeColor);
+            var observer = new MutationObserver(scheduleThemeEmit);
             observer.observe(document.head, {
               childList: true,
               subtree: true,

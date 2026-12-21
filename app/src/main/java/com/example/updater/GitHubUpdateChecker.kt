@@ -146,7 +146,7 @@ object GitHubUpdateChecker {
             readTimeout = READ_TIMEOUT_MS
             instanceFollowRedirects = true
             setRequestProperty("Accept", "application/vnd.github+json")
-            setRequestProperty("User-Agent", "WebApp-Android-Updater")
+            setRequestProperty("User-Agent", "SGApps-Android-Updater")
           }
 
         if (connection.responseCode != HttpURLConnection.HTTP_OK) {

@@ -26,21 +26,23 @@ data class WebErrorState(
   val requiresWebViewRecreate: Boolean = false,
 )
 
+data class PanePullState(
+  val offsetPx: Float = 0f,
+  val thresholdPx: Float = 1f,
+) {
+  val fraction: Float
+    get() = (offsetPx / thresholdPx.coerceAtLeast(1f)).coerceIn(0f, 1.3f)
+}
+
 data class WebPaneState(
   val isLoading: Boolean = true,
-  val progress: Int = 0,
   val canGoBack: Boolean = false,
   val canGoForward: Boolean = false,
   val isPullRefreshing: Boolean = false,
-  val pullOffsetPx: Float = 0f,
-  val pullThresholdPx: Float = 1f,
   val errorState: WebErrorState? = null,
   val webViewSessionKey: Int = 0,
   val themeColorArgb: Long? = null,
-) {
-  val pullFraction: Float
-    get() = (pullOffsetPx / pullThresholdPx.coerceAtLeast(1f)).coerceIn(0f, 1.3f)
-}
+)
 
 data class WebUiState(
   val isSplashVisible: Boolean = true,
@@ -67,6 +69,23 @@ data class WebUiState(
 class WebAppViewModel : ViewModel() {
   private val _uiState = MutableStateFlow(WebUiState())
   val uiState: StateFlow<WebUiState> = _uiState.asStateFlow()
+
+  private val _primaryProgress = MutableStateFlow(0)
+  private val _secondaryProgress = MutableStateFlow(0)
+  private val _primaryPull = MutableStateFlow(PanePullState())
+  private val _secondaryPull = MutableStateFlow(PanePullState())
+
+  fun progressFlow(paneId: PaneId): StateFlow<Int> =
+    if (paneId == PaneId.PRIMARY) _primaryProgress.asStateFlow() else _secondaryProgress.asStateFlow()
+
+  fun pullFlow(paneId: PaneId): StateFlow<PanePullState> =
+    if (paneId == PaneId.PRIMARY) _primaryPull.asStateFlow() else _secondaryPull.asStateFlow()
+
+  private fun progressMutable(paneId: PaneId): MutableStateFlow<Int> =
+    if (paneId == PaneId.PRIMARY) _primaryProgress else _secondaryProgress
+
+  private fun pullMutable(paneId: PaneId): MutableStateFlow<PanePullState> =
+    if (paneId == PaneId.PRIMARY) _primaryPull else _secondaryPull
 
   private var minSplashElapsed = false
   private var firstLoadSettled = false
@@ -129,16 +148,19 @@ class WebAppViewModel : ViewModel() {
 
   fun onProgressChanged(paneId: PaneId, newProgress: Int) {
     val clamped = newProgress.coerceIn(0, 100)
+    progressMutable(paneId).value = clamped
     val finished = clamped >= 100
     if (paneId == PaneId.PRIMARY && finished) {
       firstLoadSettled = true
     }
-    updatePane(paneId) { state ->
-      state.copy(
-        progress = clamped,
-        isLoading = !finished,
-        isPullRefreshing = if (finished) false else state.isPullRefreshing,
-      )
+    val current = _uiState.value.paneState(paneId)
+    if (current.isLoading == finished || (finished && current.isPullRefreshing)) {
+      updatePane(paneId) { state ->
+        state.copy(
+          isLoading = !finished,
+          isPullRefreshing = if (finished) false else state.isPullRefreshing,
+        )
+      }
     }
     if (paneId == PaneId.PRIMARY && finished) {
       tryDismissSplash()
@@ -146,13 +168,13 @@ class WebAppViewModel : ViewModel() {
   }
 
   fun onPageFinished(paneId: PaneId, canGoBack: Boolean, canGoForward: Boolean) {
+    progressMutable(paneId).value = 100
     if (paneId == PaneId.PRIMARY) {
       firstLoadSettled = true
     }
     updatePane(paneId) {
       it.copy(
         isLoading = false,
-        progress = 100,
         isPullRefreshing = false,
         canGoBack = canGoBack,
         canGoForward = canGoForward,
@@ -226,12 +248,13 @@ class WebAppViewModel : ViewModel() {
   }
 
   fun recreateWebViewSession(paneId: PaneId) {
+    progressMutable(paneId).value = 10
+    pullMutable(paneId).value = PanePullState()
     updatePane(paneId) {
       it.copy(
         webViewSessionKey = it.webViewSessionKey + 1,
         errorState = null,
         isLoading = true,
-        progress = 10,
         isPullRefreshing = false,
         canGoBack = false,
         canGoForward = false,
@@ -240,36 +263,36 @@ class WebAppViewModel : ViewModel() {
   }
 
   fun onRetryRequested(paneId: PaneId) {
+    progressMutable(paneId).value = 10
     updatePane(paneId) {
       it.copy(
         errorState = null,
         isLoading = true,
-        progress = 10,
       )
     }
   }
 
   fun onPullOffsetChanged(paneId: PaneId, pullPx: Float, thresholdPx: Float) {
-    updatePane(paneId) {
-      if (it.pullOffsetPx == pullPx && it.pullThresholdPx == thresholdPx) {
-        it
-      } else {
-        it.copy(pullOffsetPx = pullPx, pullThresholdPx = thresholdPx)
-      }
+    val flow = pullMutable(paneId)
+    val current = flow.value
+    if (current.offsetPx != pullPx || current.thresholdPx != thresholdPx) {
+      flow.value = PanePullState(offsetPx = pullPx, thresholdPx = thresholdPx)
     }
   }
 
   fun onPullRefreshTriggered(paneId: PaneId) {
+    pullMutable(paneId).value = PanePullState()
     updatePane(paneId) {
       it.copy(
         isPullRefreshing = true,
-        pullOffsetPx = 0f,
         errorState = null,
       )
     }
   }
 
   fun toggleSplitScreen() {
+    _secondaryProgress.value = 0
+    _secondaryPull.value = PanePullState()
     _uiState.update { state ->
       if (state.isSplitScreen) {
         state.copy(
@@ -282,13 +305,15 @@ class WebAppViewModel : ViewModel() {
           isSplitScreen = true,
           activePane = PaneId.SECONDARY,
           splitRatio = 0.5f,
-          secondaryPane = WebPaneState(isLoading = true, progress = 0),
+          secondaryPane = WebPaneState(isLoading = true),
         )
       }
     }
   }
 
   fun closeSplitScreen() {
+    _secondaryProgress.value = 0
+    _secondaryPull.value = PanePullState()
     _uiState.update { state ->
       if (!state.isSplitScreen) {
         state

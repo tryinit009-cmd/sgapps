@@ -313,9 +313,8 @@ fun FloatingNavOverlay(
       shape = CircleShape,
       color = animatedAccent,
       contentColor = animatedOnAccent,
-      shadowElevation = 8.dp,
-      tonalElevation = 4.dp,
-      border = BorderStroke(1.5.dp, animatedOnAccent.copy(alpha = 0.28f)),
+      shadowElevation = 6.dp,
+      tonalElevation = 2.dp,
     ) {
       Box(contentAlignment = Alignment.Center) {
         Icon(
