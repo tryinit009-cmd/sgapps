@@ -4,6 +4,7 @@ import android.Manifest
 import android.app.Activity
 import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
 import android.os.SystemClock
 import android.view.View
 import android.view.ViewGroup
@@ -78,8 +79,10 @@ import com.example.AppConfig
 import com.example.R
 import com.example.ui.theme.ThemeColorParser
 import com.example.updater.GitHubUpdateChecker
+import com.example.updater.InstallLaunchResult
 import com.example.updater.UpdateDownloadState
 import com.example.updater.UpdateDownloader
+import com.example.updater.UpdateInstallNotifier
 import com.example.webview.AppWebView
 import com.example.webview.BackAction
 import com.example.webview.BackPressController
@@ -115,6 +118,21 @@ fun SGAppsScreen(
   var secondaryLastUrl by remember { mutableStateOf(AppConfig.HOME_URL) }
   var lastRendererAutoRecoverMs by remember { mutableLongStateOf(0L) }
   var updateDownloadState by remember { mutableStateOf<UpdateDownloadState>(UpdateDownloadState.Idle) }
+  var notificationPermissionRequested by remember { mutableStateOf(false) }
+
+  val notificationPermissionLauncher =
+    rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { _ -> }
+
+  // Deteksi apakah aplikasi baru saja selesai diperbarui (tampilkan konfirmasi & notifikasi)
+  LaunchedEffect(Unit) {
+    val updatedVersion =
+      withContext(Dispatchers.IO) {
+        UpdateInstallNotifier.consumePendingUpdateSuccessVersion(context.applicationContext)
+      }
+    if (!updatedVersion.isNullOrBlank()) {
+      viewModel.onAppUpdated(updatedVersion)
+    }
+  }
 
   // Mulai unduhan APK otomatis di background saat rilis baru terdeteksi
   val availableUpdate = uiState.availableUpdate
@@ -123,6 +141,16 @@ fun SGAppsScreen(
       updateDownloadState = UpdateDownloadState.Idle
       return@LaunchedEffect
     }
+    if (
+      Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+        !notificationPermissionRequested &&
+        ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) !=
+          PackageManager.PERMISSION_GRANTED
+    ) {
+      notificationPermissionRequested = true
+      notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+    }
+    val expectedFileName = UpdateDownloader.sanitizeApkFileName(update.tagName)
     var state =
       withContext(Dispatchers.IO) {
         UpdateDownloader.startOrResumeDownload(context.applicationContext, update)
@@ -136,6 +164,7 @@ fun SGAppsScreen(
             context = context.applicationContext,
             downloadId = state.downloadId,
             fallbackUrl = update.apkDownloadUrl,
+            fallbackFileName = expectedFileName,
           )
         }
       updateDownloadState = state
@@ -671,7 +700,7 @@ fun SGAppsScreen(
         )
       }
 
-      // 5. Notifikasi Update dari GitHub Releases (unduh otomatis di background, install tetap manual 1x ketuk)
+      // 5. Notifikasi Update dari GitHub Releases (unduh otomatis di background, install tetap manual)
       val pendingUpdate = uiState.availableUpdate
       if (!uiState.isSplashVisible && pendingUpdate != null) {
         AppUpdateDialog(
@@ -680,13 +709,23 @@ fun SGAppsScreen(
           onInstallReady = {
             val ready = updateDownloadState as? UpdateDownloadState.Ready ?: return@AppUpdateDialog
             viewModel.dismissUpdateDialog()
-            if (!UpdateDownloader.openDownloadedApkOrFallback(
+            when (
+              UpdateDownloader.openDownloadedApkOrFallback(
                 context = context,
                 fileUri = ready.fileUri,
                 fallbackUrl = pendingUpdate.apkDownloadUrl,
               )
             ) {
-              showToast(context.getString(R.string.update_open_failed))
+              InstallLaunchResult.OPENED_INSTALLER -> Unit
+              InstallLaunchResult.OPENED_DOWNLOADS -> {
+                showToast(context.getString(R.string.update_open_downloads_hint, ready.fileName))
+              }
+              InstallLaunchResult.OPENED_BROWSER -> {
+                showToast(context.getString(R.string.update_opening_browser))
+              }
+              InstallLaunchResult.FAILED -> {
+                showToast(context.getString(R.string.update_open_failed))
+              }
             }
           },
           onStartOrFallbackDownload = {
@@ -696,6 +735,15 @@ fun SGAppsScreen(
             }
           },
           onDismiss = { viewModel.dismissUpdateDialog() },
+        )
+      }
+
+      // 5b. Konfirmasi setelah instalasi pembaruan berhasil
+      val updatedVersion = uiState.updatedToVersion
+      if (!uiState.isSplashVisible && updatedVersion != null) {
+        UpdateSuccessDialog(
+          versionName = updatedVersion,
+          onDismiss = { viewModel.dismissUpdateSuccessDialog() },
         )
       }
 

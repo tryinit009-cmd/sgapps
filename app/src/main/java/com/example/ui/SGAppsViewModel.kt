@@ -54,6 +54,7 @@ data class WebUiState(
   val isMenuExpanded: Boolean = false,
   val showExitDialog: Boolean = false,
   val availableUpdate: AppUpdateInfo? = null,
+  val updatedToVersion: String? = null,
 ) {
   val activePaneState: WebPaneState
     get() = if (isSplitScreen && activePane == PaneId.SECONDARY) secondaryPane else primaryPane
@@ -362,5 +363,13 @@ class SGAppsViewModel : ViewModel() {
 
   fun dismissUpdateDialog() {
     _uiState.update { it.copy(availableUpdate = null) }
+  }
+
+  fun onAppUpdated(versionName: String) {
+    _uiState.update { it.copy(updatedToVersion = versionName) }
+  }
+
+  fun dismissUpdateSuccessDialog() {
+    _uiState.update { it.copy(updatedToVersion = null) }
   }
 }

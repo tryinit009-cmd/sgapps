@@ -5,7 +5,15 @@ import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
 import android.os.Environment
+
+enum class InstallLaunchResult {
+  OPENED_INSTALLER,
+  OPENED_DOWNLOADS,
+  OPENED_BROWSER,
+  FAILED,
+}
 
 sealed class UpdateDownloadState {
   data object Idle : UpdateDownloadState()
@@ -18,6 +26,7 @@ sealed class UpdateDownloadState {
   data class Ready(
     val downloadId: Long,
     val fileUri: Uri,
+    val fileName: String,
   ) : UpdateDownloadState()
 
   data class Failed(
@@ -45,6 +54,28 @@ object UpdateDownloader {
     return "SGApps-$cleanTag.apk"
   }
 
+  fun clearSavedDownloadState(context: Context) {
+    val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    prefs.edit()
+      .remove(KEY_LAST_TAG)
+      .remove(KEY_LAST_DOWNLOAD_ID)
+      .remove(KEY_LAST_FILE_NAME)
+      .apply()
+  }
+
+  /**
+   * Android 8.0+ (API 26+) memblokir pemanggilan installer APK langsung dari dalam aplikasi
+   * apabila izin REQUEST_INSTALL_PACKAGES tidak dideklarasikan/diaktifkan.
+   */
+  fun canLaunchDirectInstaller(
+    sdkInt: Int,
+    canRequestPackageInstalls: Boolean,
+  ): Boolean {
+    return sdkInt < Build.VERSION_CODES.O || canRequestPackageInstalls
+  }
+
+  private const val KEY_LAST_FILE_NAME = "last_file_name"
+
   /**
    * Memulai unduhan APK baru atau melanjutkan pantauan unduhan yang sudah berjalan/selesai
    * untuk [updateInfo.tagName] agar tidak mengunduh dua kali.
@@ -63,16 +94,17 @@ object UpdateDownloader {
     val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     val savedTag = prefs.getString(KEY_LAST_TAG, null)
     val savedId = prefs.getLong(KEY_LAST_DOWNLOAD_ID, -1L)
+    val fileName = sanitizeApkFileName(updateInfo.tagName)
 
     if (savedTag == updateInfo.tagName && savedId > 0L) {
-      val existing = queryDownloadState(context, savedId, updateInfo.apkDownloadUrl)
+      val savedName = prefs.getString(KEY_LAST_FILE_NAME, null) ?: fileName
+      val existing = queryDownloadState(context, savedId, updateInfo.apkDownloadUrl, savedName)
       if (existing is UpdateDownloadState.Downloading || existing is UpdateDownloadState.Ready) {
         return existing
       }
     }
 
     return try {
-      val fileName = sanitizeApkFileName(updateInfo.tagName)
       val request =
         DownloadManager.Request(Uri.parse(updateInfo.apkDownloadUrl))
           .setTitle("SGApps ${updateInfo.tagName}")
@@ -87,6 +119,7 @@ object UpdateDownloader {
       prefs.edit()
         .putString(KEY_LAST_TAG, updateInfo.tagName)
         .putLong(KEY_LAST_DOWNLOAD_ID, newId)
+        .putString(KEY_LAST_FILE_NAME, fileName)
         .apply()
       UpdateDownloadState.Downloading(downloadId = newId, progressPercent = 0)
     } catch (_: Exception) {
@@ -98,6 +131,7 @@ object UpdateDownloader {
     context: Context,
     downloadId: Long,
     fallbackUrl: String,
+    fallbackFileName: String = "SGApps-update.apk",
   ): UpdateDownloadState {
     val dm = context.getSystemService(Context.DOWNLOAD_SERVICE) as? DownloadManager
       ?: return UpdateDownloadState.Failed(fallbackUrl)
@@ -111,15 +145,22 @@ object UpdateDownloader {
         val statusIdx = cursor.getColumnIndex(DownloadManager.COLUMN_STATUS)
         val bytesIdx = cursor.getColumnIndex(DownloadManager.COLUMN_BYTES_DOWNLOADED_SO_FAR)
         val totalIdx = cursor.getColumnIndex(DownloadManager.COLUMN_TOTAL_SIZE_BYTES)
+        val titleIdx = cursor.getColumnIndex(DownloadManager.COLUMN_TITLE)
         val status = if (statusIdx >= 0) cursor.getInt(statusIdx) else DownloadManager.STATUS_FAILED
         val downloaded = if (bytesIdx >= 0) cursor.getLong(bytesIdx) else 0L
         val total = if (totalIdx >= 0) cursor.getLong(totalIdx) else -1L
+        val resolvedName =
+          if (titleIdx >= 0) cursor.getString(titleIdx)?.takeIf { it.isNotBlank() } else null
 
         when (status) {
           DownloadManager.STATUS_SUCCESSFUL -> {
             val uri = dm.getUriForDownloadedFile(downloadId)
             if (uri != null && isUriReadable(context, uri)) {
-              UpdateDownloadState.Ready(downloadId = downloadId, fileUri = uri)
+              UpdateDownloadState.Ready(
+                downloadId = downloadId,
+                fileUri = uri,
+                fileName = fallbackFileName.ifBlank { resolvedName ?: "SGApps-update.apk" },
+              )
             } else {
               UpdateDownloadState.Failed(fallbackUrl)
             }
@@ -152,27 +193,42 @@ object UpdateDownloader {
   }
 
   /**
-   * Membuka file APK hasil unduhan agar Android menampilkan dialog konfirmasi Install/Update manual.
-   * Jika gagal, jatuh ke folder Unduhan sistem lalu browser HTTPS sebagai cadangan.
+   * Menjalankan installer APK secara aman:
+   * - Pada API < 26 atau jika izin instalasi langsung aktif, buka PackageInstaller.
+   * - Pada API 26+ tanpa REQUEST_INSTALL_PACKAGES, langsung buka folder Unduhan sistem
+   *   agar tidak gagal diam-diam, sehingga pengguna cukup mengetuk file APK untuk memasang.
+   * - Jika folder Unduhan tidak tersedia, buka tautan HTTPS di browser sebagai cadangan.
    */
   fun openDownloadedApkOrFallback(
     context: Context,
     fileUri: Uri,
     fallbackUrl: String,
-  ): Boolean {
-    val installIntent =
-      Intent(Intent.ACTION_VIEW).apply {
-        setDataAndType(fileUri, APK_MIME_TYPE)
-        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+  ): InstallLaunchResult {
+    val canDirectInstall =
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+        canLaunchDirectInstaller(
+          sdkInt = Build.VERSION.SDK_INT,
+          canRequestPackageInstalls = context.packageManager.canRequestPackageInstalls(),
+        )
+      } else {
+        true
       }
-    try {
-      context.startActivity(installIntent)
-      return true
-    } catch (_: ActivityNotFoundException) {
-      // Lanjut ke cadangan di bawah
-    } catch (_: SecurityException) {
-      // Lanjut ke cadangan di bawah
+
+    if (canDirectInstall) {
+      val installIntent =
+        Intent(Intent.ACTION_VIEW).apply {
+          setDataAndType(fileUri, APK_MIME_TYPE)
+          addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+          addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+      try {
+        context.startActivity(installIntent)
+        return InstallLaunchResult.OPENED_INSTALLER
+      } catch (_: ActivityNotFoundException) {
+        // Lanjut ke folder Unduhan
+      } catch (_: SecurityException) {
+        // Lanjut ke folder Unduhan
+      }
     }
 
     val downloadsIntent =
@@ -181,13 +237,17 @@ object UpdateDownloader {
       }
     try {
       context.startActivity(downloadsIntent)
-      return true
+      return InstallLaunchResult.OPENED_DOWNLOADS
     } catch (_: ActivityNotFoundException) {
       // Lanjut ke cadangan browser
     } catch (_: SecurityException) {
       // Lanjut ke cadangan browser
     }
 
-    return GitHubUpdateChecker.openUpdateDownload(context, fallbackUrl)
+    return if (GitHubUpdateChecker.openUpdateDownload(context, fallbackUrl)) {
+      InstallLaunchResult.OPENED_BROWSER
+    } else {
+      InstallLaunchResult.FAILED
+    }
   }
 }

@@ -420,3 +420,45 @@ fun AppUpdateDialog(
   )
 }
 
+@Composable
+fun UpdateSuccessDialog(
+  versionName: String,
+  onDismiss: () -> Unit,
+) {
+  AlertDialog(
+    onDismissRequest = onDismiss,
+    icon = {
+      Icon(
+        imageVector = Icons.Rounded.CheckCircle,
+        contentDescription = stringResource(R.string.update_success_dialog_title),
+        tint = MaterialTheme.colorScheme.secondary,
+        modifier = Modifier.size(30.dp),
+      )
+    },
+    title = {
+      Text(
+        text = stringResource(R.string.update_success_dialog_title),
+        style = MaterialTheme.typography.titleLarge,
+        textAlign = TextAlign.Center,
+      )
+    },
+    text = {
+      Text(
+        text = stringResource(R.string.update_success_dialog_message, versionName),
+        style = MaterialTheme.typography.bodyMedium,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        textAlign = TextAlign.Center,
+        modifier = Modifier.fillMaxWidth(),
+      )
+    },
+    confirmButton = {
+      Button(
+        onClick = onDismiss,
+        modifier = Modifier.height(48.dp).testTag("update_success_ok_button"),
+        shape = RoundedCornerShape(12.dp),
+      ) {
+        Text(text = stringResource(R.string.update_success_dialog_ok))
+      }
+    },
+  )
+}
