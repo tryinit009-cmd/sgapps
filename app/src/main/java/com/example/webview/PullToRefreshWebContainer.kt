@@ -3,6 +3,7 @@ package com.example.webview
 import android.annotation.SuppressLint
 import android.content.Context
 import android.view.MotionEvent
+import android.view.View
 import android.view.ViewConfiguration
 import android.view.ViewGroup
 import android.webkit.JavascriptInterface
@@ -11,13 +12,16 @@ import android.widget.FrameLayout
 import kotlin.math.abs
 
 /**
- * WebView yang melacak apakah posisi scroll halaman DAN seluruh elemen scrollable di bawah sentuhan
- * benar-benar berada di paling atas, sehingga pull-to-refresh tidak mengganggu scroll internal.
+ * WebView yang:
+ * - Memakai layer hardware GPU untuk animasi scroll & keyboard yang mulus.
+ * - Melacak batas scroll halaman & elemen internal agar pull-to-refresh tidak mengganggu scroll.
+ * - Mendeteksi perubahan `<meta name="theme-color">` agar warna floating button selalu selaras.
  */
 class AppWebView(context: Context) : WebView(context) {
   @Volatile private var jsAllowsPullToRefresh: Boolean = true
   var onBlobDataReady: ((dataUrl: String, fileName: String, mimeType: String) -> Unit)? = null
   var onBlobDownloadFailed: (() -> Unit)? = null
+  var onThemeColorChanged: ((colorCss: String?) -> Unit)? = null
 
   private val scrollBridge =
     object {
@@ -35,9 +39,18 @@ class AppWebView(context: Context) : WebView(context) {
       fun onBlobFailed() {
         post { onBlobDownloadFailed?.invoke() }
       }
+
+      @JavascriptInterface
+      fun onThemeColorChanged(colorCss: String?) {
+        post { onThemeColorChanged?.invoke(colorCss) }
+      }
     }
 
   init {
+    setLayerType(View.LAYER_TYPE_HARDWARE, null)
+    overScrollMode = View.OVER_SCROLL_NEVER
+    isFocusable = true
+    isFocusableInTouchMode = true
     addJavascriptInterface(scrollBridge, BRIDGE_NAME)
   }
 
@@ -49,8 +62,8 @@ class AppWebView(context: Context) : WebView(context) {
     return scrollY == 0 && !canScrollVertically(-1) && jsAllowsPullToRefresh
   }
 
-  fun installScrollBoundaryDetector() {
-    evaluateJavascript(SCROLL_BOUNDARY_DETECTOR_JS, null)
+  fun installPageHelpers() {
+    evaluateJavascript(PAGE_HELPERS_JS, null)
   }
 
   fun downloadHttpsBlob(blobUrl: String, suggestedFileName: String, mimeType: String) {
@@ -96,11 +109,25 @@ class AppWebView(context: Context) : WebView(context) {
   companion object {
     private const val BRIDGE_NAME = "__AppScrollBridge"
 
-    private val SCROLL_BOUNDARY_DETECTOR_JS =
+    private val PAGE_HELPERS_JS =
       """
       (function() {
+        function emitThemeColor() {
+          try {
+            var meta = document.querySelector('meta[name="theme-color"]');
+            var value = meta ? (meta.getAttribute('content') || '') : '';
+            if (value !== window.__lastEmittedThemeColor) {
+              window.__lastEmittedThemeColor = value;
+              if (window.$BRIDGE_NAME && window.$BRIDGE_NAME.onThemeColorChanged) {
+                window.$BRIDGE_NAME.onThemeColorChanged(value);
+              }
+            }
+          } catch (_) {}
+        }
+        emitThemeColor();
         if (window.__appScrollDetectorInstalled) return;
         window.__appScrollDetectorInstalled = true;
+
         function checkCanPull(target) {
           if ((window.scrollY || window.pageYOffset || 0) > 0) return false;
           if (document.documentElement && document.documentElement.scrollTop > 0) return false;
@@ -127,6 +154,7 @@ class AppWebView(context: Context) : WebView(context) {
           }
           return true;
         }
+
         document.addEventListener('touchstart', function(e) {
           try {
             var canPull = checkCanPull(e.target);
@@ -135,6 +163,18 @@ class AppWebView(context: Context) : WebView(context) {
             }
           } catch (_) {}
         }, { passive: true, capture: true });
+
+        try {
+          if (document.head && typeof MutationObserver !== 'undefined') {
+            var observer = new MutationObserver(emitThemeColor);
+            observer.observe(document.head, {
+              childList: true,
+              subtree: true,
+              attributes: true,
+              attributeFilter: ['content']
+            });
+          }
+        } catch (_) {}
       })();
       """
         .trimIndent()
@@ -143,12 +183,13 @@ class AppWebView(context: Context) : WebView(context) {
 
 /**
  * Container FrameLayout yang mendeteksi gestur tarik ke bawah hanya saat WebView berada di puncak
- * halaman dan tidak sedang melakukan scroll elemen internal atau gestur horizontal.
+ * halaman, serta melaporkan fokus sentuhan untuk mode Split Screen.
  */
 @SuppressLint("ViewConstructor")
 class PullToRefreshWebContainer(
   context: Context,
   val webView: AppWebView,
+  private val onPaneTouched: () -> Unit,
   private val onPullChanged: (pullPx: Float, thresholdPx: Float) -> Unit,
   private val onRefreshTriggered: () -> Unit,
 ) : FrameLayout(context) {
@@ -164,6 +205,7 @@ class PullToRefreshWebContainer(
   private var startY = 0f
   private var pullStartY = 0f
   private var currentPullPx = 0f
+  private var lastReportedPullPx = 0f
   private var isDraggingDown = false
   private var gestureBlocked = false
 
@@ -172,6 +214,13 @@ class PullToRefreshWebContainer(
       webView,
       LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT),
     )
+  }
+
+  override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+    if (ev.actionMasked == MotionEvent.ACTION_DOWN) {
+      onPaneTouched()
+    }
+    return super.dispatchTouchEvent(ev)
   }
 
   override fun onInterceptTouchEvent(ev: MotionEvent): Boolean {
@@ -186,6 +235,7 @@ class PullToRefreshWebContainer(
         pullStartY = ev.y
         isDraggingDown = false
         currentPullPx = 0f
+        lastReportedPullPx = 0f
         webView.resetTouchScrollCheck()
         gestureBlocked = webView.scrollY > 0 || webView.canScrollVertically(-1)
       }
@@ -233,13 +283,17 @@ class PullToRefreshWebContainer(
       MotionEvent.ACTION_MOVE -> {
         val rawDy = (event.y - pullStartY).coerceAtLeast(0f)
         currentPullPx = (rawDy * 0.45f).coerceIn(0f, maxPullPx)
-        onPullChanged(currentPullPx, triggerThresholdPx)
+        if (abs(currentPullPx - lastReportedPullPx) >= 1.5f) {
+          lastReportedPullPx = currentPullPx
+          onPullChanged(currentPullPx, triggerThresholdPx)
+        }
         return true
       }
       MotionEvent.ACTION_UP -> {
         val shouldRefresh = currentPullPx >= triggerThresholdPx && !isRefreshing
         isDraggingDown = false
         currentPullPx = 0f
+        lastReportedPullPx = 0f
         onPullChanged(0f, triggerThresholdPx)
         if (shouldRefresh) {
           onRefreshTriggered()
@@ -249,6 +303,7 @@ class PullToRefreshWebContainer(
       MotionEvent.ACTION_CANCEL -> {
         isDraggingDown = false
         currentPullPx = 0f
+        lastReportedPullPx = 0f
         onPullChanged(0f, triggerThresholdPx)
         return true
       }

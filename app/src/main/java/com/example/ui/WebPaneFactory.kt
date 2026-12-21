@@ -1,0 +1,350 @@
+package com.example.ui
+
+import android.annotation.SuppressLint
+import android.content.ContentValues
+import android.content.Context
+import android.graphics.Bitmap
+import android.net.Uri
+import android.net.http.SslError
+import android.os.Build
+import android.os.Environment
+import android.os.Message
+import android.provider.MediaStore
+import android.util.Base64
+import android.view.View
+import android.webkit.CookieManager
+import android.webkit.GeolocationPermissions
+import android.webkit.MimeTypeMap
+import android.webkit.PermissionRequest
+import android.webkit.RenderProcessGoneDetail
+import android.webkit.SslErrorHandler
+import android.webkit.URLUtil
+import android.webkit.ValueCallback
+import android.webkit.WebChromeClient
+import android.webkit.WebResourceError
+import android.webkit.WebResourceRequest
+import android.webkit.WebSettings
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import android.widget.Toast
+import com.example.R
+import com.example.webview.AppWebView
+import com.example.webview.WebSecurityPolicy
+import java.io.File
+import java.io.FileOutputStream
+
+@SuppressLint("SetJavaScriptEnabled")
+internal fun createConfiguredWebView(
+  context: Context,
+  onUrlIntercepted: (String) -> Boolean,
+  onPageStarted: (AppWebView, String?) -> Unit,
+  onPageFinished: (AppWebView) -> Unit,
+  onHistoryUpdated: (AppWebView) -> Unit,
+  onProgress: (Int) -> Unit,
+  onThemeColorChanged: (String?) -> Unit,
+  onMainFrameError: (isSsl: Boolean, message: String?, failingUrl: String) -> Unit,
+  onRendererGone: (AppWebView, didCrash: Boolean) -> Unit,
+  onShowFileChooser: (ValueCallback<Array<Uri>>, WebChromeClient.FileChooserParams?) -> Boolean,
+  onCameraPermissionRequested: (PermissionRequest) -> Unit,
+  onGeolocationRequested: (String, GeolocationPermissions.Callback) -> Unit,
+  onDownload: (AppWebView, url: String, userAgent: String, contentDisposition: String?, mimeType: String?) -> Unit,
+  onShowCustomVideoView: (View, WebChromeClient.CustomViewCallback) -> Unit,
+  onHideCustomVideoView: () -> Unit,
+): AppWebView {
+  val webView = AppWebView(context)
+
+  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+    webView.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, true)
+  }
+
+  CookieManager.getInstance().apply {
+    setAcceptCookie(true)
+    setAcceptThirdPartyCookies(webView, true)
+  }
+
+  webView.settings.apply {
+    javaScriptEnabled = true
+    domStorageEnabled = true
+    @Suppress("DEPRECATION")
+    databaseEnabled = true
+    loadsImagesAutomatically = true
+    useWideViewPort = true
+    loadWithOverviewMode = true
+    mediaPlaybackRequiresUserGesture = false
+    allowFileAccess = false
+    allowContentAccess = true
+    mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+    setSupportMultipleWindows(true)
+    javaScriptCanOpenWindowsAutomatically = true
+    builtInZoomControls = true
+    displayZoomControls = false
+    cacheMode = WebSettings.LOAD_DEFAULT
+  }
+
+  webView.onThemeColorChanged = onThemeColorChanged
+
+  webView.webViewClient =
+    object : WebViewClient() {
+      override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
+        val url = request?.url?.toString() ?: return false
+        return onUrlIntercepted(url)
+      }
+
+      override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
+        super.onPageStarted(view, url, favicon)
+        onPageStarted(webView, url)
+      }
+
+      override fun onPageFinished(view: WebView?, url: String?) {
+        super.onPageFinished(view, url)
+        onPageFinished(webView)
+      }
+
+      override fun doUpdateVisitedHistory(view: WebView?, url: String?, isReload: Boolean) {
+        super.doUpdateVisitedHistory(view, url, isReload)
+        onHistoryUpdated(webView)
+      }
+
+      override fun onReceivedError(
+        view: WebView?,
+        request: WebResourceRequest?,
+        error: WebResourceError?,
+      ) {
+        super.onReceivedError(view, request, error)
+        if (request?.isForMainFrame == true) {
+          onMainFrameError(
+            false,
+            error?.description?.toString(),
+            request.url?.toString().orEmpty(),
+          )
+        }
+      }
+
+      override fun onReceivedSslError(
+        view: WebView?,
+        handler: SslErrorHandler?,
+        error: SslError?,
+      ) {
+        // Jangan pernah abaikan error SSL!
+        handler?.cancel()
+        onMainFrameError(true, null, error?.url.orEmpty())
+      }
+
+      override fun onRenderProcessGone(
+        view: WebView?,
+        detail: RenderProcessGoneDetail?,
+      ): Boolean {
+        val didCrash =
+          if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            detail?.didCrash() == true
+          } else {
+            true
+          }
+        onRendererGone(webView, didCrash)
+        return true
+      }
+    }
+
+  webView.webChromeClient =
+    object : WebChromeClient() {
+      override fun onProgressChanged(view: WebView?, newProgress: Int) {
+        super.onProgressChanged(view, newProgress)
+        onProgress(newProgress)
+      }
+
+      override fun onShowFileChooser(
+        webView: WebView?,
+        filePathCallback: ValueCallback<Array<Uri>>?,
+        fileChooserParams: FileChooserParams?,
+      ): Boolean {
+        if (filePathCallback == null) return false
+        return onShowFileChooser(filePathCallback, fileChooserParams)
+      }
+
+      override fun onPermissionRequest(request: PermissionRequest?) {
+        if (request == null) return
+        onCameraPermissionRequested(request)
+      }
+
+      override fun onGeolocationPermissionsShowPrompt(
+        origin: String?,
+        callback: GeolocationPermissions.Callback?,
+      ) {
+        if (origin == null || callback == null) {
+          callback?.invoke(origin, false, false)
+          return
+        }
+        onGeolocationRequested(origin, callback)
+      }
+
+      override fun onCreateWindow(
+        view: WebView?,
+        isDialog: Boolean,
+        isUserGesture: Boolean,
+        resultMsg: Message?,
+      ): Boolean {
+        val transport = resultMsg?.obj as? WebView.WebViewTransport ?: return false
+        val tempWebView = WebView(context)
+        tempWebView.webViewClient =
+          object : WebViewClient() {
+            override fun shouldOverrideUrlLoading(
+              popupView: WebView?,
+              request: WebResourceRequest?,
+            ): Boolean {
+              val targetUrl = request?.url?.toString() ?: return true
+              val intercepted = onUrlIntercepted(targetUrl)
+              if (!intercepted) {
+                webView.loadUrl(targetUrl)
+              }
+              popupView?.post { popupView.destroy() }
+              return true
+            }
+          }
+        transport.webView = tempWebView
+        resultMsg.sendToTarget()
+        return true
+      }
+
+      override fun onShowCustomView(view: View?, callback: CustomViewCallback?) {
+        if (view != null && callback != null) {
+          onShowCustomVideoView(view, callback)
+        }
+      }
+
+      override fun onHideCustomView() {
+        onHideCustomVideoView()
+      }
+    }
+
+  webView.onBlobDataReady = { dataUrl, fileName, mimeType ->
+    val savedName = saveDataUriToDownloads(context, dataUrl, mimeType, fileName)
+    if (savedName != null) {
+      Toast.makeText(context, context.getString(R.string.downloading_file, savedName), Toast.LENGTH_SHORT).show()
+    } else {
+      Toast.makeText(context, context.getString(R.string.download_failed), Toast.LENGTH_SHORT).show()
+    }
+  }
+  webView.onBlobDownloadFailed = {
+    Toast.makeText(context, context.getString(R.string.download_failed), Toast.LENGTH_SHORT).show()
+  }
+
+  webView.setDownloadListener { url, userAgent, contentDisposition, mimeType, _ ->
+    onDownload(webView, url, userAgent, contentDisposition, mimeType)
+  }
+
+  return webView
+}
+
+internal fun extractAcceptedMimeTypes(acceptTypes: Array<String>?): Array<String> {
+  if (acceptTypes.isNullOrEmpty()) return arrayOf("*/*")
+  val mimeMap = MimeTypeMap.getSingleton()
+  val resolved =
+    acceptTypes
+      .flatMap { it.split(",") }
+      .map { it.trim() }
+      .filter { it.isNotEmpty() }
+      .mapNotNull { entry ->
+        when {
+          entry == "*/*" -> "*/*"
+          entry.contains("/") -> entry
+          entry.startsWith(".") ->
+            mimeMap.getMimeTypeFromExtension(entry.removePrefix(".").lowercase())
+          else -> mimeMap.getMimeTypeFromExtension(entry.lowercase())
+        }
+      }
+      .distinct()
+  return if (resolved.isEmpty()) arrayOf("*/*") else resolved.toTypedArray()
+}
+
+internal fun handleDownloadRequest(
+  context: Context,
+  webView: AppWebView?,
+  url: String,
+  userAgent: String,
+  contentDisposition: String?,
+  mimeType: String?,
+  showToast: (String) -> Unit,
+) {
+  if (url.startsWith("blob:https://", ignoreCase = true)) {
+    val guessed = URLUtil.guessFileName(url, contentDisposition, mimeType)
+    webView?.downloadHttpsBlob(url, guessed, mimeType ?: "application/octet-stream")
+    return
+  }
+
+  if (url.startsWith("data:", ignoreCase = true)) {
+    val savedName = saveDataUriToDownloads(context, url, mimeType)
+    if (savedName != null) {
+      showToast(context.getString(R.string.downloading_file, savedName))
+    } else {
+      showToast(context.getString(R.string.download_failed))
+    }
+    return
+  }
+
+  if (!url.startsWith("https://", ignoreCase = true)) {
+    showToast(context.getString(R.string.error_https_only))
+    return
+  }
+
+  val fileName =
+    WebSecurityPolicy.enqueueHttpsDownload(
+      context = context,
+      url = url,
+      userAgent = userAgent,
+      contentDisposition = contentDisposition,
+      mimeType = mimeType,
+    )
+  if (fileName != null) {
+    showToast(context.getString(R.string.downloading_file, fileName))
+  } else {
+    showToast(context.getString(R.string.download_failed))
+  }
+}
+
+private fun saveDataUriToDownloads(
+  context: Context,
+  dataUri: String,
+  fallbackMimeType: String?,
+  preferredFileName: String? = null,
+): String? {
+  return try {
+    val commaIndex = dataUri.indexOf(',')
+    if (commaIndex == -1) return null
+    val header = dataUri.substring(5, commaIndex)
+    val payload = dataUri.substring(commaIndex + 1)
+    val isBase64 = header.contains(";base64", ignoreCase = true)
+    val mimeType = header.substringBefore(';').ifBlank { fallbackMimeType ?: "application/octet-stream" }
+    val ext = MimeTypeMap.getSingleton().getExtensionFromMimeType(mimeType) ?: "bin"
+    val sanitizedPreferred =
+      preferredFileName
+        ?.trim()
+        ?.replace(Regex("[\\\\/:*?\"<>|]"), "_")
+        ?.takeIf { it.isNotBlank() && it != "downloadfile.bin" }
+    val fileName = sanitizedPreferred ?: "download_${System.currentTimeMillis()}.$ext"
+    val bytes =
+      if (isBase64) Base64.decode(payload, Base64.DEFAULT) else Uri.decode(payload).toByteArray()
+
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+      val values =
+        ContentValues().apply {
+          put(MediaStore.Downloads.DISPLAY_NAME, fileName)
+          put(MediaStore.Downloads.MIME_TYPE, mimeType)
+          put(MediaStore.Downloads.IS_PENDING, 1)
+        }
+      val resolver = context.contentResolver
+      val itemUri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values) ?: return null
+      resolver.openOutputStream(itemUri)?.use { it.write(bytes) }
+      values.clear()
+      values.put(MediaStore.Downloads.IS_PENDING, 0)
+      resolver.update(itemUri, values, null, null)
+    } else {
+      @Suppress("DEPRECATION")
+      val dir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+      dir.mkdirs()
+      FileOutputStream(File(dir, fileName)).use { it.write(bytes) }
+    }
+    fileName
+  } catch (_: Exception) {
+    null
+  }
+}

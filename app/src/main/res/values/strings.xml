@@ -32,4 +32,10 @@
     <string name="update_download">Unduh Update</string>
     <string name="update_later">Nanti</string>
     <string name="update_open_failed">Gagal membuka tautan pembaruan</string>
+    <string name="nav_split_screen">Split Screen</string>
+    <string name="nav_close_split">Tutup Split</string>
+    <string name="split_pane_1">Layar 1</string>
+    <string name="split_pane_2">Layar 2</string>
+    <string name="split_resize_handle">Geser untuk mengubah ukuran layar terbagi</string>
+    <string name="split_close">Tutup mode Split Screen</string>
 </resources>

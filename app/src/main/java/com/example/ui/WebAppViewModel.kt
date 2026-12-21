@@ -4,6 +4,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.AppConfig
 import com.example.BuildConfig
+import com.example.ui.theme.ThemeColorParser
 import com.example.updater.AppUpdateInfo
 import com.example.updater.GitHubUpdateChecker
 import kotlinx.coroutines.delay
@@ -13,6 +14,11 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
+enum class PaneId {
+  PRIMARY,
+  SECONDARY,
+}
+
 data class WebErrorState(
   val isSslError: Boolean,
   val message: String?,
@@ -20,8 +26,7 @@ data class WebErrorState(
   val requiresWebViewRecreate: Boolean = false,
 )
 
-data class WebUiState(
-  val isSplashVisible: Boolean = true,
+data class WebPaneState(
   val isLoading: Boolean = true,
   val progress: Int = 0,
   val canGoBack: Boolean = false,
@@ -30,13 +35,33 @@ data class WebUiState(
   val pullOffsetPx: Float = 0f,
   val pullThresholdPx: Float = 1f,
   val errorState: WebErrorState? = null,
-  val isMenuExpanded: Boolean = false,
-  val showExitDialog: Boolean = false,
   val webViewSessionKey: Int = 0,
-  val availableUpdate: AppUpdateInfo? = null,
+  val themeColorArgb: Long? = null,
 ) {
   val pullFraction: Float
     get() = (pullOffsetPx / pullThresholdPx.coerceAtLeast(1f)).coerceIn(0f, 1.3f)
+}
+
+data class WebUiState(
+  val isSplashVisible: Boolean = true,
+  val primaryPane: WebPaneState = WebPaneState(),
+  val secondaryPane: WebPaneState = WebPaneState(),
+  val isSplitScreen: Boolean = false,
+  val activePane: PaneId = PaneId.PRIMARY,
+  val splitRatio: Float = 0.5f,
+  val isMenuExpanded: Boolean = false,
+  val showExitDialog: Boolean = false,
+  val availableUpdate: AppUpdateInfo? = null,
+) {
+  val activePaneState: WebPaneState
+    get() = if (isSplitScreen && activePane == PaneId.SECONDARY) secondaryPane else primaryPane
+
+  val activeThemeColorArgb: Long?
+    get() = activePaneState.themeColorArgb ?: primaryPane.themeColorArgb
+
+  fun paneState(paneId: PaneId): WebPaneState {
+    return if (paneId == PaneId.PRIMARY) primaryPane else secondaryPane
+  }
 }
 
 class WebAppViewModel : ViewModel() {
@@ -72,12 +97,27 @@ class WebAppViewModel : ViewModel() {
 
   private fun tryDismissSplash() {
     if (minSplashElapsed && firstLoadSettled) {
-      _uiState.update { it.copy(isSplashVisible = false) }
+      _uiState.update { if (it.isSplashVisible) it.copy(isSplashVisible = false) else it }
     }
   }
 
-  fun onPageStarted(canGoBack: Boolean, canGoForward: Boolean) {
-    _uiState.update {
+  private fun updatePane(paneId: PaneId, transform: (WebPaneState) -> WebPaneState) {
+    _uiState.update { state ->
+      when (paneId) {
+        PaneId.PRIMARY -> {
+          val next = transform(state.primaryPane)
+          if (next == state.primaryPane) state else state.copy(primaryPane = next)
+        }
+        PaneId.SECONDARY -> {
+          val next = transform(state.secondaryPane)
+          if (next == state.secondaryPane) state else state.copy(secondaryPane = next)
+        }
+      }
+    }
+  }
+
+  fun onPageStarted(paneId: PaneId, canGoBack: Boolean, canGoForward: Boolean) {
+    updatePane(paneId) {
       it.copy(
         isLoading = true,
         errorState = null,
@@ -87,26 +127,29 @@ class WebAppViewModel : ViewModel() {
     }
   }
 
-  fun onProgressChanged(newProgress: Int) {
-    _uiState.update { state ->
-      val finished = newProgress >= 100
-      if (finished) {
-        firstLoadSettled = true
-      }
+  fun onProgressChanged(paneId: PaneId, newProgress: Int) {
+    val clamped = newProgress.coerceIn(0, 100)
+    val finished = clamped >= 100
+    if (paneId == PaneId.PRIMARY && finished) {
+      firstLoadSettled = true
+    }
+    updatePane(paneId) { state ->
       state.copy(
-        progress = newProgress.coerceIn(0, 100),
+        progress = clamped,
         isLoading = !finished,
         isPullRefreshing = if (finished) false else state.isPullRefreshing,
       )
     }
-    if (newProgress >= 100) {
+    if (paneId == PaneId.PRIMARY && finished) {
       tryDismissSplash()
     }
   }
 
-  fun onPageFinished(canGoBack: Boolean, canGoForward: Boolean) {
-    firstLoadSettled = true
-    _uiState.update {
+  fun onPageFinished(paneId: PaneId, canGoBack: Boolean, canGoForward: Boolean) {
+    if (paneId == PaneId.PRIMARY) {
+      firstLoadSettled = true
+    }
+    updatePane(paneId) {
       it.copy(
         isLoading = false,
         progress = 100,
@@ -115,21 +158,33 @@ class WebAppViewModel : ViewModel() {
         canGoForward = canGoForward,
       )
     }
-    tryDismissSplash()
-  }
-
-  fun onNavigationHistoryChanged(canGoBack: Boolean, canGoForward: Boolean) {
-    _uiState.update {
-      it.copy(
-        canGoBack = canGoBack,
-        canGoForward = canGoForward,
-      )
+    if (paneId == PaneId.PRIMARY) {
+      tryDismissSplash()
     }
   }
 
-  fun onErrorReceived(isSslError: Boolean, message: String?, failingUrl: String) {
-    firstLoadSettled = true
-    _uiState.update {
+  fun onNavigationHistoryChanged(paneId: PaneId, canGoBack: Boolean, canGoForward: Boolean) {
+    updatePane(paneId) {
+      if (it.canGoBack == canGoBack && it.canGoForward == canGoForward) {
+        it
+      } else {
+        it.copy(canGoBack = canGoBack, canGoForward = canGoForward)
+      }
+    }
+  }
+
+  fun onThemeColorDetected(paneId: PaneId, colorCss: String?) {
+    val parsedArgb = ThemeColorParser.parseCssColorToArgb(colorCss)
+    updatePane(paneId) {
+      if (it.themeColorArgb == parsedArgb) it else it.copy(themeColorArgb = parsedArgb)
+    }
+  }
+
+  fun onErrorReceived(paneId: PaneId, isSslError: Boolean, message: String?, failingUrl: String) {
+    if (paneId == PaneId.PRIMARY) {
+      firstLoadSettled = true
+    }
+    updatePane(paneId) {
       it.copy(
         isLoading = false,
         isPullRefreshing = false,
@@ -141,12 +196,16 @@ class WebAppViewModel : ViewModel() {
           ),
       )
     }
-    tryDismissSplash()
+    if (paneId == PaneId.PRIMARY) {
+      tryDismissSplash()
+    }
   }
 
-  fun onRendererCrashed(message: String, failingUrl: String) {
-    firstLoadSettled = true
-    _uiState.update {
+  fun onRendererCrashed(paneId: PaneId, message: String, failingUrl: String) {
+    if (paneId == PaneId.PRIMARY) {
+      firstLoadSettled = true
+    }
+    updatePane(paneId) {
       it.copy(
         isLoading = false,
         isPullRefreshing = false,
@@ -161,11 +220,13 @@ class WebAppViewModel : ViewModel() {
           ),
       )
     }
-    tryDismissSplash()
+    if (paneId == PaneId.PRIMARY) {
+      tryDismissSplash()
+    }
   }
 
-  fun recreateWebViewSession() {
-    _uiState.update {
+  fun recreateWebViewSession(paneId: PaneId) {
+    updatePane(paneId) {
       it.copy(
         webViewSessionKey = it.webViewSessionKey + 1,
         errorState = null,
@@ -178,8 +239,8 @@ class WebAppViewModel : ViewModel() {
     }
   }
 
-  fun onRetryRequested() {
-    _uiState.update {
+  fun onRetryRequested(paneId: PaneId) {
+    updatePane(paneId) {
       it.copy(
         errorState = null,
         isLoading = true,
@@ -188,17 +249,18 @@ class WebAppViewModel : ViewModel() {
     }
   }
 
-  fun onPullOffsetChanged(pullPx: Float, thresholdPx: Float) {
-    _uiState.update {
-      it.copy(
-        pullOffsetPx = pullPx,
-        pullThresholdPx = thresholdPx,
-      )
+  fun onPullOffsetChanged(paneId: PaneId, pullPx: Float, thresholdPx: Float) {
+    updatePane(paneId) {
+      if (it.pullOffsetPx == pullPx && it.pullThresholdPx == thresholdPx) {
+        it
+      } else {
+        it.copy(pullOffsetPx = pullPx, pullThresholdPx = thresholdPx)
+      }
     }
   }
 
-  fun onPullRefreshTriggered() {
-    _uiState.update {
+  fun onPullRefreshTriggered(paneId: PaneId) {
+    updatePane(paneId) {
       it.copy(
         isPullRefreshing = true,
         pullOffsetPx = 0f,
@@ -207,12 +269,62 @@ class WebAppViewModel : ViewModel() {
     }
   }
 
+  fun toggleSplitScreen() {
+    _uiState.update { state ->
+      if (state.isSplitScreen) {
+        state.copy(
+          isSplitScreen = false,
+          activePane = PaneId.PRIMARY,
+          secondaryPane = WebPaneState(),
+        )
+      } else {
+        state.copy(
+          isSplitScreen = true,
+          activePane = PaneId.SECONDARY,
+          splitRatio = 0.5f,
+          secondaryPane = WebPaneState(isLoading = true, progress = 0),
+        )
+      }
+    }
+  }
+
+  fun closeSplitScreen() {
+    _uiState.update { state ->
+      if (!state.isSplitScreen) {
+        state
+      } else {
+        state.copy(
+          isSplitScreen = false,
+          activePane = PaneId.PRIMARY,
+          secondaryPane = WebPaneState(),
+        )
+      }
+    }
+  }
+
+  fun selectActivePane(paneId: PaneId) {
+    _uiState.update { state ->
+      if (!state.isSplitScreen || state.activePane == paneId) {
+        state
+      } else {
+        state.copy(activePane = paneId)
+      }
+    }
+  }
+
+  fun updateSplitRatio(ratio: Float) {
+    val clamped = ratio.coerceIn(0.25f, 0.75f)
+    _uiState.update { state ->
+      if (state.splitRatio == clamped) state else state.copy(splitRatio = clamped)
+    }
+  }
+
   fun toggleMenu() {
     _uiState.update { it.copy(isMenuExpanded = !it.isMenuExpanded) }
   }
 
   fun closeMenu() {
-    _uiState.update { it.copy(isMenuExpanded = false) }
+    _uiState.update { if (it.isMenuExpanded) it.copy(isMenuExpanded = false) else it }
   }
 
   fun requestExitDialog() {

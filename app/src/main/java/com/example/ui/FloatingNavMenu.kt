@@ -1,9 +1,11 @@
 package com.example.ui
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
@@ -21,7 +23,6 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -33,8 +34,10 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.automirrored.rounded.ExitToApp
 import androidx.compose.material.icons.rounded.Apps
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Fullscreen
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.VerticalSplit
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -42,56 +45,74 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import com.example.R
-import kotlin.math.roundToInt
 
 /**
- * Tombol mengambang kecil yang dapat digeser bebas di dalam area aman layar, dan membuka 5 tombol:
- * Back, Forward, Home, Refresh, Exit. Menutup otomatis saat tombol dipilih.
+ * Tombol mengambang yang dapat digeser bebas tanpa relayout (GPU graphicsLayer) dan otomatis
+ * mengikuti warna tema utama aplikasi/halaman web. Membuka menu Back, Forward, Home, Refresh,
+ * Split Screen, dan Exit.
  */
 @Composable
 fun FloatingNavOverlay(
   isExpanded: Boolean,
   canGoBack: Boolean,
   canGoForward: Boolean,
+  isSplitScreen: Boolean,
+  accentColor: Color,
+  onAccentColor: Color,
   onToggleMenu: () -> Unit,
   onCloseMenu: () -> Unit,
   onBack: () -> Unit,
   onForward: () -> Unit,
   onHome: () -> Unit,
   onRefresh: () -> Unit,
+  onToggleSplitScreen: () -> Unit,
   onExit: () -> Unit,
   modifier: Modifier = Modifier,
 ) {
+  val animatedAccent by
+    animateColorAsState(
+      targetValue = accentColor,
+      animationSpec = tween(durationMillis = 280),
+      label = "FloatingAccentColor",
+    )
+  val animatedOnAccent by
+    animateColorAsState(
+      targetValue = onAccentColor,
+      animationSpec = tween(durationMillis = 280),
+      label = "FloatingOnAccentColor",
+    )
+
   BoxWithConstraints(modifier = modifier.fillMaxSize()) {
     val density = LocalDensity.current
     val buttonSizeDp = 48.dp
     val marginDp = 14.dp
-    val menuWidthDp = 176.dp
-    val estimatedMenuHeightDp = 258.dp
+    val initialBottomGapDp = 12.dp
+    val menuWidthDp = 186.dp
+    val estimatedMenuHeightDp = 314.dp
     val gapDp = 10.dp
 
     val buttonSizePx = with(density) { buttonSizeDp.toPx() }
     val marginPx = with(density) { marginDp.toPx() }
+    val initialBottomGapPx = with(density) { initialBottomGapDp.toPx() }
     val menuWidthPx = with(density) { menuWidthDp.toPx() }
     val menuHeightPx = with(density) { estimatedMenuHeightDp.toPx() }
     val gapPx = with(density) { gapDp.toPx() }
@@ -104,21 +125,19 @@ fun FloatingNavOverlay(
     val maxX = (maxWidthPx - buttonSizePx - marginPx).coerceAtLeast(minX)
     val maxY = (maxHeightPx - buttonSizePx - marginPx).coerceAtLeast(minY)
 
-    var initialized by remember { mutableStateOf(false) }
-    var offsetX by remember { mutableFloatStateOf(maxX) }
-    var offsetY by remember { mutableFloatStateOf((maxY - with(density) { 12.dp.toPx() }).coerceIn(minY, maxY)) }
+    var hasUserDragged by remember { mutableStateOf(false) }
+    var rawOffsetX by remember { mutableFloatStateOf(maxX) }
+    var rawOffsetY by remember { mutableFloatStateOf((maxY - initialBottomGapPx).coerceIn(minY, maxY)) }
 
-    // Pastikan tombol tidak pernah keluar layar saat ukuran kontainer berubah (rotasi / keyboard)
-    LaunchedEffect(maxX, maxY) {
-      if (!initialized && maxWidthPx > 0f && maxHeightPx > 0f) {
-        offsetX = maxX
-        offsetY = (maxY - with(density) { 12.dp.toPx() }).coerceIn(minY, maxY)
-        initialized = true
-      } else {
-        offsetX = offsetX.coerceIn(minX, maxX)
-        offsetY = offsetY.coerceIn(minY, maxY)
-      }
-    }
+    // Clamping langsung tanpa LaunchedEffect agar animasi keyboard tidak memicu extra recomposition
+    val clampedX = (if (hasUserDragged) rawOffsetX else maxX).coerceIn(minX, maxX)
+    val clampedY =
+      (if (hasUserDragged) rawOffsetY else (maxY - initialBottomGapPx)).coerceIn(minY, maxY)
+
+    val latestMinX by rememberUpdatedState(minX)
+    val latestMinY by rememberUpdatedState(minY)
+    val latestMaxX by rememberUpdatedState(maxX)
+    val latestMaxY by rememberUpdatedState(maxY)
 
     // Scrim transparan untuk menutup menu saat area luar disentuh
     if (isExpanded) {
@@ -134,25 +153,24 @@ fun FloatingNavOverlay(
       )
     }
 
-    // Hitung posisi kartu menu agar selalu masuk di dalam batas layar
-    val isRightHalf = offsetX + buttonSizePx / 2f > maxWidthPx / 2f
-    val isBottomHalf = offsetY + buttonSizePx / 2f > maxHeightPx / 2f
+    val isRightHalf = clampedX + buttonSizePx / 2f > maxWidthPx / 2f
+    val isBottomHalf = clampedY + buttonSizePx / 2f > maxHeightPx / 2f
 
     val menuMaxX = (maxWidthPx - menuWidthPx - marginPx).coerceAtLeast(marginPx)
     val menuMaxY = (maxHeightPx - menuHeightPx - marginPx).coerceAtLeast(marginPx)
 
     val menuX =
       if (isRightHalf) {
-        (offsetX + buttonSizePx - menuWidthPx).coerceIn(marginPx, menuMaxX)
+        (clampedX + buttonSizePx - menuWidthPx).coerceIn(marginPx, menuMaxX)
       } else {
-        offsetX.coerceIn(marginPx, menuMaxX)
+        clampedX.coerceIn(marginPx, menuMaxX)
       }
 
     val menuY =
       if (isBottomHalf) {
-        (offsetY - menuHeightPx - gapPx).coerceIn(marginPx, menuMaxY)
+        (clampedY - menuHeightPx - gapPx).coerceIn(marginPx, menuMaxY)
       } else {
-        (offsetY + buttonSizePx + gapPx).coerceIn(marginPx, menuMaxY)
+        (clampedY + buttonSizePx + gapPx).coerceIn(marginPx, menuMaxY)
       }
 
     val transformOrigin =
@@ -166,14 +184,22 @@ fun FloatingNavOverlay(
       enter =
         fadeIn(spring(stiffness = Spring.StiffnessMediumLow)) +
           scaleIn(
-            initialScale = 0.86f,
+            initialScale = 0.88f,
             transformOrigin = transformOrigin,
-            animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium),
+            animationSpec =
+              spring(
+                dampingRatio = Spring.DampingRatioMediumBouncy,
+                stiffness = Spring.StiffnessMedium,
+              ),
           ),
       exit =
         fadeOut(spring(stiffness = Spring.StiffnessMedium)) +
-          scaleOut(targetScale = 0.86f, transformOrigin = transformOrigin),
-      modifier = Modifier.offset { IntOffset(menuX.roundToInt(), menuY.roundToInt()) },
+          scaleOut(targetScale = 0.88f, transformOrigin = transformOrigin),
+      modifier =
+        Modifier.graphicsLayer {
+          translationX = menuX
+          translationY = menuY
+        },
     ) {
       Surface(
         modifier = Modifier.width(menuWidthDp),
@@ -224,6 +250,17 @@ fun FloatingNavOverlay(
               onRefresh()
             },
           )
+          FloatingMenuActionRow(
+            icon = if (isSplitScreen) Icons.Rounded.Fullscreen else Icons.Rounded.VerticalSplit,
+            label = stringResource(if (isSplitScreen) R.string.nav_close_split else R.string.nav_split_screen),
+            enabled = true,
+            tint = if (isSplitScreen) animatedAccent else MaterialTheme.colorScheme.onSurface,
+            testTag = "menu_split_button",
+            onClick = {
+              onCloseMenu()
+              onToggleSplitScreen()
+            },
+          )
           HorizontalDivider(
             modifier = Modifier.padding(horizontal = 12.dp, vertical = 2.dp),
             color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
@@ -254,29 +291,37 @@ fun FloatingNavOverlay(
       onClick = onToggleMenu,
       modifier =
         Modifier
-          .offset { IntOffset(offsetX.roundToInt(), offsetY.roundToInt()) }
+          .graphicsLayer {
+            translationX = clampedX
+            translationY = clampedY
+          }
           .size(buttonSizeDp)
           .minimumInteractiveComponentSize()
           .testTag("floating_nav_button")
-          .pointerInput(minX, minY, maxX, maxY) {
+          .pointerInput(Unit) {
             detectDragGestures { change, dragAmount ->
               change.consume()
-              offsetX = (offsetX + dragAmount.x).coerceIn(minX, maxX)
-              offsetY = (offsetY + dragAmount.y).coerceIn(minY, maxY)
+              if (!hasUserDragged) {
+                rawOffsetX = (latestMaxX).coerceIn(latestMinX, latestMaxX)
+                rawOffsetY = (latestMaxY - initialBottomGapPx).coerceIn(latestMinY, latestMaxY)
+                hasUserDragged = true
+              }
+              rawOffsetX = (rawOffsetX + dragAmount.x).coerceIn(latestMinX, latestMaxX)
+              rawOffsetY = (rawOffsetY + dragAmount.y).coerceIn(latestMinY, latestMaxY)
             }
           },
       shape = CircleShape,
-      color = MaterialTheme.colorScheme.primary,
-      contentColor = MaterialTheme.colorScheme.onPrimary,
+      color = animatedAccent,
+      contentColor = animatedOnAccent,
       shadowElevation = 8.dp,
       tonalElevation = 4.dp,
-      border = BorderStroke(1.5.dp, Color.White.copy(alpha = 0.28f)),
+      border = BorderStroke(1.5.dp, animatedOnAccent.copy(alpha = 0.28f)),
     ) {
       Box(contentAlignment = Alignment.Center) {
         Icon(
           imageVector = if (isExpanded) Icons.Rounded.Close else Icons.Rounded.Apps,
           contentDescription = stringResource(if (isExpanded) R.string.menu_close else R.string.menu_open),
-          modifier = Modifier.size(22.dp).rotate(iconRotation),
+          modifier = Modifier.size(22.dp).graphicsLayer { rotationZ = iconRotation },
         )
       }
     }
