@@ -42,11 +42,11 @@ class GitHubUpdateCheckerTest {
       listOf(
         GitHubReleaseAsset("notes.txt", "https://github.com/u/r/releases/download/v1/notes.txt"),
         GitHubReleaseAsset("app-unsigned.apk", "https://github.com/u/r/releases/download/v1/app-unsigned.apk"),
-        GitHubReleaseAsset("WebApp-v1.1.apk", "http://github.com/u/r/releases/download/v1/http.apk"),
-        GitHubReleaseAsset("WebApp-v1.1.apk", "https://github.com/u/r/releases/download/v1/WebApp-v1.1.apk"),
+        GitHubReleaseAsset("SGApps-v1.1.apk", "http://github.com/u/r/releases/download/v1/http.apk"),
+        GitHubReleaseAsset("SGApps-v1.1.apk", "https://github.com/u/r/releases/download/v1/SGApps-v1.1.apk"),
       )
     assertEquals(
-      "https://github.com/u/r/releases/download/v1/WebApp-v1.1.apk",
+      "https://github.com/u/r/releases/download/v1/SGApps-v1.1.apk",
       GitHubUpdateChecker.selectApkAssetUrl(assets),
     )
 

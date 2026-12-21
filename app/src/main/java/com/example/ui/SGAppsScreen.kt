@@ -93,8 +93,8 @@ import kotlinx.coroutines.withContext
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun WebAppScreen(
-  viewModel: WebAppViewModel = viewModel(),
+fun SGAppsScreen(
+  viewModel: SGAppsViewModel = viewModel(),
 ) {
   val uiState by viewModel.uiState.collectAsStateWithLifecycle()
   val context = LocalContext.current

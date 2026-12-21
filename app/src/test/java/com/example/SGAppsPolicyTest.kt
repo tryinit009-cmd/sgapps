@@ -9,7 +9,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-class WebAppPolicyTest {
+class SGAppsPolicyTest {
 
   @Test
   fun `classifyUrl allows all https links including external domains`() {

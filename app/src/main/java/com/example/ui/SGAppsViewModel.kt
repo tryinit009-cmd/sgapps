@@ -66,7 +66,7 @@ data class WebUiState(
   }
 }
 
-class WebAppViewModel : ViewModel() {
+class SGAppsViewModel : ViewModel() {
   private val _uiState = MutableStateFlow(WebUiState())
   val uiState: StateFlow<WebUiState> = _uiState.asStateFlow()
 

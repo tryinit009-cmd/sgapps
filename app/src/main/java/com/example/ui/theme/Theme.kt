@@ -47,7 +47,7 @@ private val LightColorScheme =
   )
 
 @Composable
-fun WebAppTheme(
+fun SGAppsTheme(
   darkTheme: Boolean = isSystemInDarkTheme(),
   content: @Composable () -> Unit,
 ) {
