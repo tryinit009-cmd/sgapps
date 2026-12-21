@@ -50,6 +50,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.movableContentOf
@@ -77,13 +78,18 @@ import com.example.AppConfig
 import com.example.R
 import com.example.ui.theme.ThemeColorParser
 import com.example.updater.GitHubUpdateChecker
+import com.example.updater.UpdateDownloadState
+import com.example.updater.UpdateDownloader
 import com.example.webview.AppWebView
 import com.example.webview.BackAction
 import com.example.webview.BackPressController
 import com.example.webview.NavigationDecision
 import com.example.webview.PullToRefreshWebContainer
 import com.example.webview.WebSecurityPolicy
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.withContext
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -108,6 +114,33 @@ fun WebAppScreen(
   var primaryLastUrl by remember { mutableStateOf(AppConfig.HOME_URL) }
   var secondaryLastUrl by remember { mutableStateOf(AppConfig.HOME_URL) }
   var lastRendererAutoRecoverMs by remember { mutableLongStateOf(0L) }
+  var updateDownloadState by remember { mutableStateOf<UpdateDownloadState>(UpdateDownloadState.Idle) }
+
+  // Mulai unduhan APK otomatis di background saat rilis baru terdeteksi
+  val availableUpdate = uiState.availableUpdate
+  LaunchedEffect(availableUpdate?.tagName) {
+    val update = availableUpdate ?: run {
+      updateDownloadState = UpdateDownloadState.Idle
+      return@LaunchedEffect
+    }
+    var state =
+      withContext(Dispatchers.IO) {
+        UpdateDownloader.startOrResumeDownload(context.applicationContext, update)
+      }
+    updateDownloadState = state
+    while (state is UpdateDownloadState.Downloading) {
+      delay(650L)
+      state =
+        withContext(Dispatchers.IO) {
+          UpdateDownloader.queryDownloadState(
+            context = context.applicationContext,
+            downloadId = state.downloadId,
+            fallbackUrl = update.apkDownloadUrl,
+          )
+        }
+      updateDownloadState = state
+    }
+  }
 
   // Fullscreen HTML5 video view state
   var customVideoView by remember { mutableStateOf<View?>(null) }
@@ -638,12 +671,25 @@ fun WebAppScreen(
         )
       }
 
-      // 5. Notifikasi Update dari GitHub Releases
+      // 5. Notifikasi Update dari GitHub Releases (unduh otomatis di background, install tetap manual 1x ketuk)
       val pendingUpdate = uiState.availableUpdate
       if (!uiState.isSplashVisible && pendingUpdate != null) {
         AppUpdateDialog(
           updateInfo = pendingUpdate,
-          onDownload = {
+          downloadState = updateDownloadState,
+          onInstallReady = {
+            val ready = updateDownloadState as? UpdateDownloadState.Ready ?: return@AppUpdateDialog
+            viewModel.dismissUpdateDialog()
+            if (!UpdateDownloader.openDownloadedApkOrFallback(
+                context = context,
+                fileUri = ready.fileUri,
+                fallbackUrl = pendingUpdate.apkDownloadUrl,
+              )
+            ) {
+              showToast(context.getString(R.string.update_open_failed))
+            }
+          },
+          onStartOrFallbackDownload = {
             viewModel.dismissUpdateDialog()
             if (!GitHubUpdateChecker.openUpdateDownload(context, pendingUpdate.apkDownloadUrl)) {
               showToast(context.getString(R.string.update_open_failed))

@@ -32,6 +32,12 @@
     <string name="update_download">Unduh Update</string>
     <string name="update_later">Nanti</string>
     <string name="update_open_failed">Gagal membuka tautan pembaruan</string>
+    <string name="update_downloading_bg">Mengunduh pembaruan di latar belakang…</string>
+    <string name="update_downloading_progress">Mengunduh di latar belakang (%1$d%%)…</string>
+    <string name="update_ready_hint">Unduhan selesai. Ketuk untuk memasang pembaruan secara manual.</string>
+    <string name="update_install_now">Pasang Update</string>
+    <string name="update_retry_browser">Unduh via Browser</string>
+    <string name="update_download_failed">Unduhan otomatis gagal. Anda dapat mengunduh lewat browser.</string>
     <string name="nav_split_screen">Split Screen</string>
     <string name="nav_close_split">Tutup Split</string>
     <string name="split_pane_1">Layar 1</string>

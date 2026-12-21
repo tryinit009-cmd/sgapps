@@ -20,6 +20,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.GppBad
 import androidx.compose.material.icons.rounded.Refresh
@@ -29,6 +30,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -49,6 +51,7 @@ import androidx.compose.ui.unit.dp
 import com.example.BuildConfig
 import com.example.R
 import com.example.updater.AppUpdateInfo
+import com.example.updater.UpdateDownloadState
 import com.example.ui.theme.SplashAccentMint
 import com.example.ui.theme.SplashGradientBottom
 import com.example.ui.theme.SplashGradientTop
@@ -278,16 +281,22 @@ fun ExitConfirmationDialog(
 @Composable
 fun AppUpdateDialog(
   updateInfo: AppUpdateInfo,
-  onDownload: () -> Unit,
+  downloadState: UpdateDownloadState,
+  onInstallReady: () -> Unit,
+  onStartOrFallbackDownload: () -> Unit,
   onDismiss: () -> Unit,
 ) {
+  val isReady = downloadState is UpdateDownloadState.Ready
+  val isDownloading = downloadState is UpdateDownloadState.Downloading
+  val isFailed = downloadState is UpdateDownloadState.Failed
+
   AlertDialog(
     onDismissRequest = onDismiss,
     icon = {
       Icon(
-        imageVector = Icons.Rounded.SystemUpdate,
+        imageVector = if (isReady) Icons.Rounded.CheckCircle else Icons.Rounded.SystemUpdate,
         contentDescription = stringResource(R.string.update_available_title),
-        tint = MaterialTheme.colorScheme.primary,
+        tint = if (isReady) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.primary,
         modifier = Modifier.size(28.dp),
       )
     },
@@ -327,21 +336,77 @@ fun AppUpdateDialog(
           style = MaterialTheme.typography.bodyMedium,
           color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
+
+        when (downloadState) {
+          is UpdateDownloadState.Downloading -> {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+              val pct = downloadState.progressPercent
+              Text(
+                text =
+                  if (pct != null) {
+                    stringResource(R.string.update_downloading_progress, pct)
+                  } else {
+                    stringResource(R.string.update_downloading_bg)
+                  },
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.primary,
+              )
+              if (pct != null && pct > 0) {
+                LinearProgressIndicator(
+                  progress = { pct / 100f },
+                  modifier = Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(2.dp)),
+                )
+              } else {
+                LinearProgressIndicator(
+                  modifier = Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(2.dp)),
+                )
+              }
+            }
+          }
+          is UpdateDownloadState.Ready -> {
+            Text(
+              text = stringResource(R.string.update_ready_hint),
+              style = MaterialTheme.typography.labelSmall,
+              color = MaterialTheme.colorScheme.secondary,
+            )
+          }
+          is UpdateDownloadState.Failed -> {
+            Text(
+              text = stringResource(R.string.update_download_failed),
+              style = MaterialTheme.typography.labelSmall,
+              color = MaterialTheme.colorScheme.error,
+            )
+          }
+          UpdateDownloadState.Idle -> Unit
+        }
       }
     },
     confirmButton = {
       Button(
-        onClick = onDownload,
+        onClick = {
+          if (isReady) onInstallReady() else onStartOrFallbackDownload()
+        },
+        enabled = !isDownloading,
         modifier = Modifier.height(48.dp).testTag("update_download_button"),
         shape = RoundedCornerShape(12.dp),
       ) {
         Icon(
-          imageVector = Icons.Rounded.Download,
+          imageVector = if (isReady) Icons.Rounded.SystemUpdate else Icons.Rounded.Download,
           contentDescription = null,
           modifier = Modifier.size(18.dp),
         )
         Spacer(modifier = Modifier.size(6.dp))
-        Text(text = stringResource(R.string.update_download))
+        Text(
+          text =
+            stringResource(
+              when {
+                isReady -> R.string.update_install_now
+                isFailed -> R.string.update_retry_browser
+                isDownloading -> R.string.update_download
+                else -> R.string.update_download
+              }
+            ),
+        )
       }
     },
     dismissButton = {
