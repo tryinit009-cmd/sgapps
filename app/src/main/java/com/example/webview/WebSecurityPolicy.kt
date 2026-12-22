@@ -134,13 +134,19 @@ object WebSecurityPolicy {
     }
   }
 
-  fun enqueueHttpsDownload(
+  data class EnqueuedDownload(
+    val downloadId: Long,
+    val fileName: String,
+    val mimeType: String?,
+  )
+
+  fun enqueueHttpsDownloadInfo(
     context: Context,
     url: String,
     userAgent: String,
     contentDisposition: String?,
     mimeType: String?,
-  ): String? {
+  ): EnqueuedDownload? {
     if (!url.startsWith("https://", ignoreCase = true)) {
       return null
     }
@@ -162,10 +168,20 @@ object WebSecurityPolicy {
 
     return try {
       val downloadManager = context.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
-      downloadManager.enqueue(request)
-      fileName
+      val id = downloadManager.enqueue(request)
+      EnqueuedDownload(downloadId = id, fileName = fileName, mimeType = mimeType)
     } catch (_: Exception) {
       null
     }
+  }
+
+  fun enqueueHttpsDownload(
+    context: Context,
+    url: String,
+    userAgent: String,
+    contentDisposition: String?,
+    mimeType: String?,
+  ): String? {
+    return enqueueHttpsDownloadInfo(context, url, userAgent, contentDisposition, mimeType)?.fileName
   }
 }

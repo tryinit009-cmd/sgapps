@@ -29,6 +29,7 @@ import android.webkit.WebViewClient
 import android.widget.Toast
 import com.example.R
 import com.example.webview.AppWebView
+import com.example.webview.WebDownloadTracker
 import com.example.webview.WebSecurityPolicy
 import java.io.File
 import java.io.FileOutputStream
@@ -221,14 +222,23 @@ internal fun createConfiguredWebView(
     }
 
   webView.onBlobDataReady = { dataUrl, fileName, mimeType ->
-    val savedName = saveDataUriToDownloads(context, dataUrl, mimeType, fileName)
-    if (savedName != null) {
-      Toast.makeText(context, context.getString(R.string.downloading_file, savedName), Toast.LENGTH_SHORT).show()
+    val saved = saveDataUriToDownloads(context, dataUrl, mimeType, fileName)
+    if (saved != null) {
+      WebDownloadTracker.completeLocalDownload(
+        context = context.applicationContext,
+        trackingId = null,
+        fileName = saved.fileName,
+        mimeType = saved.mimeType,
+        fileUri = saved.fileUri,
+        totalBytes = saved.sizeBytes,
+      )
     } else {
+      WebDownloadTracker.failLocalDownload(trackingId = null, fileName = fileName)
       Toast.makeText(context, context.getString(R.string.download_failed), Toast.LENGTH_SHORT).show()
     }
   }
   webView.onBlobDownloadFailed = {
+    WebDownloadTracker.failLocalDownload(trackingId = null)
     Toast.makeText(context, context.getString(R.string.download_failed), Toast.LENGTH_SHORT).show()
   }
 
@@ -268,18 +278,35 @@ internal fun handleDownloadRequest(
   contentDisposition: String?,
   mimeType: String?,
   showToast: (String) -> Unit,
+  onDownloadStarted: () -> Unit = {},
 ) {
   if (url.startsWith("blob:https://", ignoreCase = true)) {
     val guessed = URLUtil.guessFileName(url, contentDisposition, mimeType)
+    onDownloadStarted()
+    WebDownloadTracker.registerPreparingDownload(
+      fileName = guessed,
+      mimeType = mimeType ?: "application/octet-stream",
+    )
     webView?.downloadHttpsBlob(url, guessed, mimeType ?: "application/octet-stream")
     return
   }
 
   if (url.startsWith("data:", ignoreCase = true)) {
-    val savedName = saveDataUriToDownloads(context, url, mimeType)
-    if (savedName != null) {
-      showToast(context.getString(R.string.downloading_file, savedName))
+    val guessed = URLUtil.guessFileName(url, contentDisposition, mimeType)
+    onDownloadStarted()
+    val trackingId = WebDownloadTracker.registerPreparingDownload(fileName = guessed, mimeType = mimeType)
+    val saved = saveDataUriToDownloads(context, url, mimeType)
+    if (saved != null) {
+      WebDownloadTracker.completeLocalDownload(
+        context = context.applicationContext,
+        trackingId = trackingId,
+        fileName = saved.fileName,
+        mimeType = saved.mimeType,
+        fileUri = saved.fileUri,
+        totalBytes = saved.sizeBytes,
+      )
     } else {
+      WebDownloadTracker.failLocalDownload(trackingId = trackingId, fileName = guessed)
       showToast(context.getString(R.string.download_failed))
     }
     return
@@ -290,27 +317,39 @@ internal fun handleDownloadRequest(
     return
   }
 
-  val fileName =
-    WebSecurityPolicy.enqueueHttpsDownload(
+  onDownloadStarted()
+  val enqueued =
+    WebSecurityPolicy.enqueueHttpsDownloadInfo(
       context = context,
       url = url,
       userAgent = userAgent,
       contentDisposition = contentDisposition,
       mimeType = mimeType,
     )
-  if (fileName != null) {
-    showToast(context.getString(R.string.downloading_file, fileName))
+  if (enqueued != null) {
+    WebDownloadTracker.registerHttpsDownload(
+      downloadId = enqueued.downloadId,
+      fileName = enqueued.fileName,
+      mimeType = enqueued.mimeType,
+    )
   } else {
     showToast(context.getString(R.string.download_failed))
   }
 }
+
+private data class SavedDownloadResult(
+  val fileName: String,
+  val fileUri: Uri?,
+  val mimeType: String,
+  val sizeBytes: Long,
+)
 
 private fun saveDataUriToDownloads(
   context: Context,
   dataUri: String,
   fallbackMimeType: String?,
   preferredFileName: String? = null,
-): String? {
+): SavedDownloadResult? {
   return try {
     val commaIndex = dataUri.indexOf(',')
     if (commaIndex == -1) return null
@@ -328,6 +367,7 @@ private fun saveDataUriToDownloads(
     val bytes =
       if (isBase64) Base64.decode(payload, Base64.DEFAULT) else Uri.decode(payload).toByteArray()
 
+    var savedUri: Uri? = null
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
       val values =
         ContentValues().apply {
@@ -341,13 +381,19 @@ private fun saveDataUriToDownloads(
       values.clear()
       values.put(MediaStore.Downloads.IS_PENDING, 0)
       resolver.update(itemUri, values, null, null)
+      savedUri = itemUri
     } else {
       @Suppress("DEPRECATION")
       val dir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
       dir.mkdirs()
       FileOutputStream(File(dir, fileName)).use { it.write(bytes) }
     }
-    fileName
+    SavedDownloadResult(
+      fileName = fileName,
+      fileUri = savedUri,
+      mimeType = mimeType,
+      sizeBytes = bytes.size.toLong(),
+    )
   } catch (_: Exception) {
     null
   }

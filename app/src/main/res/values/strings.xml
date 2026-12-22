@@ -22,6 +22,17 @@
     <string name="cancel">Batal</string>
     <string name="downloading_file">Mengunduh %1$s…</string>
     <string name="download_failed">Gagal mengunduh file</string>
+    <string name="web_download_preparing">Menyiapkan file…</string>
+    <string name="web_download_in_progress">Sedang mengunduh…</string>
+    <string name="web_download_completed">Selesai diunduh</string>
+    <string name="web_download_completed_size">Selesai diunduh • %1$s</string>
+    <string name="web_download_open">Buka</string>
+    <string name="web_download_dismiss">Tutup indikator unduhan</string>
+    <string name="web_download_open_failed">File tersimpan di folder Unduhan</string>
+    <string name="web_download_notif_channel_name">Unduhan File</string>
+    <string name="web_download_notif_channel_desc">Notifikasi saat unduhan file dari halaman web selesai</string>
+    <string name="web_download_notif_done_title">Unduhan Selesai</string>
+    <string name="web_download_notif_done_body">%1$s siap dibuka.</string>
     <string name="external_app_unavailable">Aplikasi tujuan tidak ditemukan</string>
     <string name="pull_to_refresh">Tarik untuk memuat ulang</string>
     <string name="release_to_refresh">Lepas untuk memuat ulang</string>

@@ -90,6 +90,8 @@ import com.example.webview.BackAction
 import com.example.webview.BackPressController
 import com.example.webview.NavigationDecision
 import com.example.webview.PullToRefreshWebContainer
+import com.example.webview.WebDownloadStatus
+import com.example.webview.WebDownloadTracker
 import com.example.webview.WebSecurityPolicy
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -125,10 +127,39 @@ fun SGAppsScreen(
   var awaitingInstallPermission by remember { mutableStateOf(false) }
   var notificationPermissionRequested by remember { mutableStateOf(false) }
   val installState by UpdateInstaller.state.collectAsStateWithLifecycle()
+  val webDownloads by WebDownloadTracker.items.collectAsStateWithLifecycle()
   val coroutineScope = rememberCoroutineScope()
 
   val notificationPermissionLauncher =
     rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { _ -> }
+
+  fun requestNotificationPermissionIfNeeded() {
+    if (
+      Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+        !notificationPermissionRequested &&
+        ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) !=
+          PackageManager.PERMISSION_GRANTED
+    ) {
+      notificationPermissionRequested = true
+      notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+    }
+  }
+
+  // Pantau progres unduhan file dari web app & bersihkan penanda selesai secara otomatis
+  val hasDownloads = webDownloads.isNotEmpty()
+  LaunchedEffect(hasDownloads) {
+    while (WebDownloadTracker.items.value.isNotEmpty()) {
+      withContext(Dispatchers.IO) {
+        WebDownloadTracker.pollActiveDownloads(context.applicationContext)
+      }
+      WebDownloadTracker.pruneExpired()
+      val stillActive =
+        WebDownloadTracker.items.value.any {
+          it.status == WebDownloadStatus.DOWNLOADING || it.status == WebDownloadStatus.PREPARING
+        }
+      delay(if (stillActive) 450L else 1_000L)
+    }
+  }
 
   fun launchUpdateInstall() {
     val update = uiState.availableUpdate ?: return
@@ -512,7 +543,16 @@ fun SGAppsScreen(
         }
       },
       onDownload = { wv, url, ua, disposition, mimeType ->
-        handleDownloadRequest(ctx, wv, url, ua, disposition, mimeType, ::showToast)
+        handleDownloadRequest(
+          context = ctx,
+          webView = wv,
+          url = url,
+          userAgent = ua,
+          contentDisposition = disposition,
+          mimeType = mimeType,
+          showToast = ::showToast,
+          onDownloadStarted = ::requestNotificationPermissionIfNeeded,
+        )
       },
       onShowCustomVideoView = { view, callback ->
         customVideoCallback?.onCustomViewHidden()
@@ -766,6 +806,22 @@ fun SGAppsScreen(
         UpdateSuccessDialog(
           versionName = updatedVersion,
           onDismiss = { viewModel.dismissUpdateSuccessDialog() },
+        )
+      }
+
+      // 5c. Indikator progres & selesai untuk unduhan file dari halaman web
+      if (!uiState.isSplashVisible && customVideoView == null) {
+        WebDownloadBanner(
+          items = webDownloads,
+          accentColor = animatedAccent,
+          onOpenItem = { item ->
+            if (!WebDownloadTracker.openDownloadedItem(context, item)) {
+              showToast(context.getString(R.string.web_download_open_failed))
+            }
+            WebDownloadTracker.dismiss(item.id)
+          },
+          onDismissItem = { id -> WebDownloadTracker.dismiss(id) },
+          modifier = Modifier.align(Alignment.TopCenter),
         )
       }
 
