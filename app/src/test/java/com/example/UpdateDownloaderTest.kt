@@ -36,4 +36,12 @@ class UpdateDownloaderTest {
     assertTrue(UpdateInstallNotifier.shouldShowUpdateSuccess(savedVersionCode = 4, currentVersionCode = 5))
     assertTrue(UpdateInstallNotifier.shouldShowUpdateSuccess(savedVersionCode = 1, currentVersionCode = 12))
   }
+
+  @Test
+  fun formatsDownloadSizesCleanly() {
+    assertEquals(null, UpdateDownloader.formatBytesShort(-1L))
+    assertEquals(null, UpdateDownloader.formatBytesShort(0L))
+    assertEquals("512 KB", UpdateDownloader.formatBytesShort(512L * 1024L))
+    assertEquals("11.5 MB", UpdateDownloader.formatBytesShort((11.5 * 1024.0 * 1024.0).toLong()))
+  }
 }

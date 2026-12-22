@@ -92,6 +92,7 @@ internal fun createConfiguredWebView(
 
       override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
         super.onPageStarted(view, url, favicon)
+        webView.hasPageHelpersInstalled = false
         onPageStarted(webView, url)
       }
 
@@ -149,6 +150,9 @@ internal fun createConfiguredWebView(
     object : WebChromeClient() {
       override fun onProgressChanged(view: WebView?, newProgress: Int) {
         super.onProgressChanged(view, newProgress)
+        if (newProgress >= 85 && !webView.hasPageHelpersInstalled) {
+          webView.installPageHelpers()
+        }
         onProgress(newProgress)
       }
 

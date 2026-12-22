@@ -13,12 +13,17 @@ import kotlin.math.abs
 
 /**
  * WebView yang:
- * - Memakai layer hardware GPU untuk animasi scroll & keyboard yang mulus.
- * - Melacak batas scroll halaman & elemen internal agar pull-to-refresh tidak mengganggu scroll.
+ * - Memakai compositor hardware native Android tanpa double-buffer.
+ * - Menyinkronkan izin pull-to-refresh per sentuhan (anti stale flag) dengan dukungan
+ *   Shadow DOM, kontainer overflow-y, iframe, overscroll-behavior, dan defaultPrevented.
  * - Mendeteksi perubahan `<meta name="theme-color">` agar warna floating button selalu selaras.
  */
 class AppWebView(context: Context) : WebView(context) {
-  @Volatile private var jsAllowsPullToRefresh: Boolean = true
+  @Volatile private var currentTouchSeq: Long = 0L
+  @Volatile private var confirmedTouchSeq: Long = -1L
+  @Volatile private var confirmedCanPull: Boolean = false
+  @Volatile var hasPageHelpersInstalled: Boolean = false
+
   var onBlobDataReady: ((dataUrl: String, fileName: String, mimeType: String) -> Unit)? = null
   var onBlobDownloadFailed: (() -> Unit)? = null
   var onThemeColorChanged: ((colorCss: String?) -> Unit)? = null
@@ -27,7 +32,13 @@ class AppWebView(context: Context) : WebView(context) {
     object {
       @JavascriptInterface
       fun setCanPullToRefresh(canPull: Boolean) {
-        jsAllowsPullToRefresh = canPull
+        confirmedTouchSeq = currentTouchSeq
+        confirmedCanPull = canPull
+      }
+
+      @JavascriptInterface
+      fun invalidatePullToRefresh() {
+        confirmedCanPull = false
       }
 
       @JavascriptInterface
@@ -54,15 +65,40 @@ class AppWebView(context: Context) : WebView(context) {
     addJavascriptInterface(scrollBridge, BRIDGE_NAME)
   }
 
-  fun resetTouchScrollCheck() {
-    jsAllowsPullToRefresh = scrollY == 0 && !canScrollVertically(-1)
+  override fun onScrollChanged(l: Int, t: Int, oldl: Int, oldt: Int) {
+    super.onScrollChanged(l, t, oldl, oldt)
+    if (t > 0) {
+      confirmedCanPull = false
+    }
   }
 
-  fun isAtPageTop(): Boolean {
-    return scrollY == 0 && !canScrollVertically(-1) && jsAllowsPullToRefresh
+  fun beginTouchSequence() {
+    currentTouchSeq += 1L
+    confirmedCanPull = false
+  }
+
+  /**
+   * Mengembalikan keputusan apakah pull-to-refresh aman dimulai:
+   * - Harus berada di puncak native WebView (`scrollY == 0` dan `!canScrollVertically(-1)`).
+   * - Jika helper JS halaman sudah terpasang, WAJIB menunggu konfirmasi eksplisit dari JS untuk
+   *   sentuhan aktif (`confirmedTouchSeq == currentTouchSeq && confirmedCanPull`) agar scroll
+   *   di dalam SPA / kontainer `overflow-y: auto` tidak pernah terpotong menjadi refresh.
+   */
+  fun canStartPullToRefresh(): Boolean {
+    if (scrollY > 0 || canScrollVertically(-1)) return false
+    return if (hasPageHelpersInstalled) {
+      confirmedTouchSeq == currentTouchSeq && confirmedCanPull
+    } else {
+      true
+    }
+  }
+
+  fun isExplicitlyBlockedByJs(): Boolean {
+    return hasPageHelpersInstalled && confirmedTouchSeq == currentTouchSeq && !confirmedCanPull
   }
 
   fun installPageHelpers() {
+    hasPageHelpersInstalled = true
     evaluateJavascript(PAGE_HELPERS_JS, null)
   }
 
@@ -136,41 +172,97 @@ class AppWebView(context: Context) : WebView(context) {
         if (window.__appScrollDetectorInstalled) return;
         window.__appScrollDetectorInstalled = true;
 
-        function checkCanPull(target) {
-          if ((window.scrollY || window.pageYOffset || 0) > 0) return false;
-          if (document.documentElement && document.documentElement.scrollTop > 0) return false;
-          if (document.body && document.body.scrollTop > 0) return false;
-          var el = target;
-          while (el && el !== document && el !== document.documentElement && el !== document.body) {
-            if (el.nodeType === 1) {
-              var style = window.getComputedStyle ? window.getComputedStyle(el) : null;
-              if (style) {
-                if (style.touchAction === 'none' || style.touchAction === 'pan-x') return false;
-                var overflowY = style.overflowY;
-                if ((overflowY === 'auto' || overflowY === 'scroll' || overflowY === 'overlay') &&
-                    el.scrollHeight > el.clientHeight && el.scrollTop > 0) {
-                  return false;
-                }
-              } else if (el.scrollTop > 0) {
-                return false;
-              }
-              if (el.tagName === 'CANVAS' || (el.tagName === 'INPUT' && el.type === 'range')) {
-                return false;
-              }
+        function hasDisabledOverscroll(el) {
+          if (!el || !window.getComputedStyle) return false;
+          var style = window.getComputedStyle(el);
+          if (!style) return false;
+          var obY = style.overscrollBehaviorY || style.overscrollBehavior || '';
+          return obY === 'contain' || obY === 'none';
+        }
+
+        function checkCanPull(event) {
+          if (event.touches && event.touches.length > 1) return false;
+          if ((window.scrollY || window.pageYOffset || 0) > 1) return false;
+          if (document.documentElement && document.documentElement.scrollTop > 1) return false;
+          if (document.body && document.body.scrollTop > 1) return false;
+          if (hasDisabledOverscroll(document.documentElement) || hasDisabledOverscroll(document.body)) {
+            return false;
+          }
+
+          var path = event.composedPath ? event.composedPath() : null;
+          var nodes = path && path.length ? path : (function() {
+            var arr = [];
+            var cur = event.target;
+            while (cur) { arr.push(cur); cur = cur.parentNode || cur.host || null; }
+            return arr;
+          })();
+
+          for (var i = 0; i < nodes.length; i++) {
+            var el = nodes[i];
+            if (!el || el === document || el === window || el.nodeType !== 1) continue;
+            var tag = el.tagName;
+            if (tag === 'CANVAS' || tag === 'VIDEO' || tag === 'SELECT' || tag === 'IFRAME') {
+              return false;
             }
-            el = el.parentElement;
+            if (tag === 'INPUT' && el.type === 'range') {
+              return false;
+            }
+            if (tag === 'TEXTAREA' && el.scrollHeight > el.clientHeight + 1) {
+              return false;
+            }
+            var style = window.getComputedStyle ? window.getComputedStyle(el) : null;
+            if (style) {
+              if (style.touchAction === 'none' || style.touchAction === 'pan-x') return false;
+              var obY = style.overscrollBehaviorY || style.overscrollBehavior || '';
+              if (obY === 'contain' || obY === 'none') return false;
+              var overflowY = style.overflowY;
+              if ((overflowY === 'auto' || overflowY === 'scroll' || overflowY === 'overlay') &&
+                  el.scrollHeight > el.clientHeight + 1 && el.scrollTop > 1) {
+                return false;
+              }
+            } else if (el.scrollTop > 1) {
+              return false;
+            }
           }
           return true;
         }
 
         document.addEventListener('touchstart', function(e) {
           try {
-            var canPull = checkCanPull(e.target);
-            if (canPull !== window.__lastCanPull) {
-              window.__lastCanPull = canPull;
-              if (window.$BRIDGE_NAME && window.$BRIDGE_NAME.setCanPullToRefresh) {
-                window.$BRIDGE_NAME.setCanPullToRefresh(canPull);
-              }
+            var canPull = checkCanPull(e);
+            if (window.$BRIDGE_NAME && window.$BRIDGE_NAME.setCanPullToRefresh) {
+              window.$BRIDGE_NAME.setCanPullToRefresh(canPull);
+            }
+          } catch (_) {}
+        }, { passive: true, capture: true });
+
+        window.addEventListener('touchstart', function(e) {
+          try {
+            if (e.defaultPrevented && window.$BRIDGE_NAME && window.$BRIDGE_NAME.invalidatePullToRefresh) {
+              window.$BRIDGE_NAME.invalidatePullToRefresh();
+            }
+          } catch (_) {}
+        }, { passive: true });
+
+        window.addEventListener('touchmove', function(e) {
+          try {
+            if (e.defaultPrevented && window.$BRIDGE_NAME && window.$BRIDGE_NAME.invalidatePullToRefresh) {
+              window.$BRIDGE_NAME.invalidatePullToRefresh();
+            }
+          } catch (_) {}
+        }, { passive: true });
+
+        document.addEventListener('scroll', function(e) {
+          try {
+            var t = e.target;
+            var top = 0;
+            if (t === document) {
+              top = window.scrollY || window.pageYOffset || (document.documentElement ? document.documentElement.scrollTop : 0);
+            } else if (t && typeof t.scrollTop === 'number') {
+              top = t.scrollTop;
+            }
+            if (top > 1 && window.$BRIDGE_NAME && window.$BRIDGE_NAME.invalidatePullToRefresh) {
+              window.$BRIDGE_NAME.invalidatePullToRefresh();
             }
           } catch (_) {}
         }, { passive: true, capture: true });
@@ -193,8 +285,8 @@ class AppWebView(context: Context) : WebView(context) {
 }
 
 /**
- * Container FrameLayout yang mendeteksi gestur tarik ke bawah hanya saat WebView berada di puncak
- * halaman, serta melaporkan fokus sentuhan untuk mode Split Screen.
+ * Container FrameLayout yang hanya memicu pull-to-refresh pada tarikan ke bawah yang tegas
+ * dari puncak halaman tanpa mengganggu scroll naik/turun di WebView maupun SPA/kontainer dalam.
  */
 @SuppressLint("ViewConstructor")
 class PullToRefreshWebContainer(
@@ -205,13 +297,16 @@ class PullToRefreshWebContainer(
   private val onRefreshTriggered: () -> Unit,
 ) : FrameLayout(context) {
 
+  private val density = resources.displayMetrics.density
   private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
-  private val triggerThresholdPx = 88f * resources.displayMetrics.density
-  private val maxPullPx = 150f * resources.displayMetrics.density
+  private val pullActivationSlopPx = maxOf(touchSlop * 2.5f, 28f * density)
+  private val triggerThresholdPx = 104f * density
+  private val maxPullPx = 160f * density
 
   var isPullEnabled: Boolean = true
   var isRefreshing: Boolean = false
 
+  private var activePointerId = MotionEvent.INVALID_POINTER_ID
   private var startX = 0f
   private var startY = 0f
   private var pullStartY = 0f
@@ -241,25 +336,41 @@ class PullToRefreshWebContainer(
 
     when (ev.actionMasked) {
       MotionEvent.ACTION_DOWN -> {
+        activePointerId = ev.getPointerId(0)
         startX = ev.x
         startY = ev.y
         pullStartY = ev.y
         isDraggingDown = false
         currentPullPx = 0f
         lastReportedPullPx = 0f
-        webView.resetTouchScrollCheck()
+        webView.beginTouchSequence()
         gestureBlocked = webView.scrollY > 0 || webView.canScrollVertically(-1)
+      }
+      MotionEvent.ACTION_POINTER_DOWN -> {
+        // Multi-touch (mis. cubit untuk zoom) tidak boleh memicu pull-to-refresh
+        gestureBlocked = true
+        return false
       }
       MotionEvent.ACTION_MOVE -> {
         if (gestureBlocked) return false
-        if (!webView.isAtPageTop()) {
+        if (ev.pointerCount > 1) {
+          gestureBlocked = true
+          return false
+        }
+        if (webView.scrollY > 0 || webView.canScrollVertically(-1) || webView.isExplicitlyBlockedByJs()) {
           gestureBlocked = true
           return false
         }
 
-        val dx = ev.x - startX
-        val dy = ev.y - startY
+        val pointerIndex = ev.findPointerIndex(activePointerId)
+        if (pointerIndex < 0) return false
+        val x = ev.getX(pointerIndex)
+        val y = ev.getY(pointerIndex)
 
+        val dx = x - startX
+        val dy = y - startY
+
+        // Segera blokir pull-to-refresh jika pengguna menggeser ke samping atau menggulir ke bawah
         if (abs(dx) > touchSlop && abs(dx) >= abs(dy)) {
           gestureBlocked = true
           return false
@@ -268,15 +379,23 @@ class PullToRefreshWebContainer(
           gestureBlocked = true
           return false
         }
-        if (dy > touchSlop && dy > abs(dx) * 1.5f) {
+
+        // Hanya aktifkan pull-to-refresh jika tarikan ke bawah jelas (> 28dp & cukup vertikal)
+        // dan JS telah mengonfirmasi tidak ada kontainer yang tergulir
+        if (dy > pullActivationSlopPx && dy > abs(dx) * 2.2f) {
+          if (!webView.canStartPullToRefresh()) {
+            gestureBlocked = true
+            return false
+          }
           isDraggingDown = true
-          pullStartY = ev.y
+          pullStartY = y
           parent?.requestDisallowInterceptTouchEvent(true)
           return true
         }
       }
       MotionEvent.ACTION_UP,
       MotionEvent.ACTION_CANCEL -> {
+        activePointerId = MotionEvent.INVALID_POINTER_ID
         isDraggingDown = false
         gestureBlocked = false
       }
@@ -291,8 +410,17 @@ class PullToRefreshWebContainer(
     }
 
     when (event.actionMasked) {
+      MotionEvent.ACTION_POINTER_DOWN -> {
+        cancelPullGesture()
+        return false
+      }
       MotionEvent.ACTION_MOVE -> {
-        val rawDy = (event.y - pullStartY).coerceAtLeast(0f)
+        val pointerIndex = event.findPointerIndex(activePointerId)
+        if (pointerIndex < 0) {
+          cancelPullGesture()
+          return true
+        }
+        val rawDy = (event.getY(pointerIndex) - pullStartY).coerceAtLeast(0f)
         currentPullPx = (rawDy * 0.45f).coerceIn(0f, maxPullPx)
         if (abs(currentPullPx - lastReportedPullPx) >= 1.5f) {
           lastReportedPullPx = currentPullPx
@@ -302,6 +430,7 @@ class PullToRefreshWebContainer(
       }
       MotionEvent.ACTION_UP -> {
         val shouldRefresh = currentPullPx >= triggerThresholdPx && !isRefreshing
+        activePointerId = MotionEvent.INVALID_POINTER_ID
         isDraggingDown = false
         currentPullPx = 0f
         lastReportedPullPx = 0f
@@ -312,13 +441,19 @@ class PullToRefreshWebContainer(
         return true
       }
       MotionEvent.ACTION_CANCEL -> {
-        isDraggingDown = false
-        currentPullPx = 0f
-        lastReportedPullPx = 0f
-        onPullChanged(0f, triggerThresholdPx)
+        cancelPullGesture()
         return true
       }
     }
     return super.onTouchEvent(event)
+  }
+
+  private fun cancelPullGesture() {
+    activePointerId = MotionEvent.INVALID_POINTER_ID
+    isDraggingDown = false
+    gestureBlocked = true
+    currentPullPx = 0f
+    lastReportedPullPx = 0f
+    onPullChanged(0f, triggerThresholdPx)
   }
 }

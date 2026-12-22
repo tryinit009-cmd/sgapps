@@ -55,9 +55,11 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.movableContentOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -78,11 +80,11 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.AppConfig
 import com.example.R
 import com.example.ui.theme.ThemeColorParser
-import com.example.updater.GitHubUpdateChecker
-import com.example.updater.InstallLaunchResult
 import com.example.updater.UpdateDownloadState
 import com.example.updater.UpdateDownloader
 import com.example.updater.UpdateInstallNotifier
+import com.example.updater.UpdateInstallState
+import com.example.updater.UpdateInstaller
 import com.example.webview.AppWebView
 import com.example.webview.BackAction
 import com.example.webview.BackPressController
@@ -92,6 +94,7 @@ import com.example.webview.WebSecurityPolicy
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -118,10 +121,26 @@ fun SGAppsScreen(
   var secondaryLastUrl by remember { mutableStateOf(AppConfig.HOME_URL) }
   var lastRendererAutoRecoverMs by remember { mutableLongStateOf(0L) }
   var updateDownloadState by remember { mutableStateOf<UpdateDownloadState>(UpdateDownloadState.Idle) }
+  var downloadRetryNonce by remember { mutableIntStateOf(0) }
+  var awaitingInstallPermission by remember { mutableStateOf(false) }
   var notificationPermissionRequested by remember { mutableStateOf(false) }
+  val installState by UpdateInstaller.state.collectAsStateWithLifecycle()
+  val coroutineScope = rememberCoroutineScope()
 
   val notificationPermissionLauncher =
     rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { _ -> }
+
+  fun launchUpdateInstall() {
+    val update = uiState.availableUpdate ?: return
+    val ready = updateDownloadState as? UpdateDownloadState.Ready ?: return
+    coroutineScope.launch(Dispatchers.IO) {
+      UpdateInstaller.installApk(
+        context = context.applicationContext,
+        fileUri = ready.fileUri,
+        versionName = update.versionName,
+      )
+    }
+  }
 
   // Deteksi apakah aplikasi baru saja selesai diperbarui (tampilkan konfirmasi & notifikasi)
   LaunchedEffect(Unit) {
@@ -134,11 +153,12 @@ fun SGAppsScreen(
     }
   }
 
-  // Mulai unduhan APK otomatis di background saat rilis baru terdeteksi
+  // Mulai unduhan APK otomatis saat pembaruan terdeteksi
   val availableUpdate = uiState.availableUpdate
-  LaunchedEffect(availableUpdate?.tagName) {
+  LaunchedEffect(availableUpdate?.tagName, downloadRetryNonce) {
     val update = availableUpdate ?: run {
       updateDownloadState = UpdateDownloadState.Idle
+      UpdateInstaller.resetState()
       return@LaunchedEffect
     }
     if (
@@ -157,7 +177,7 @@ fun SGAppsScreen(
       }
     updateDownloadState = state
     while (state is UpdateDownloadState.Downloading) {
-      delay(650L)
+      delay(500L)
       state =
         withContext(Dispatchers.IO) {
           UpdateDownloader.queryDownloadState(
@@ -260,6 +280,10 @@ fun SGAppsScreen(
         Lifecycle.Event.ON_RESUME -> {
           primaryWebViewRef?.onResume()
           secondaryWebViewRef?.onResume()
+          if (awaitingInstallPermission && UpdateDownloader.hasInstallPermission(context)) {
+            awaitingInstallPermission = false
+            launchUpdateInstall()
+          }
         }
         Lifecycle.Event.ON_PAUSE -> {
           primaryWebViewRef?.onPause()
@@ -700,41 +724,39 @@ fun SGAppsScreen(
         )
       }
 
-      // 5. Notifikasi Update dari GitHub Releases (unduh otomatis di background, install tetap manual)
+      // 5. Notifikasi Update (unduh di latar belakang + pasang langsung 1 ketuk dengan progres jelas)
       val pendingUpdate = uiState.availableUpdate
       if (!uiState.isSplashVisible && pendingUpdate != null) {
         AppUpdateDialog(
           updateInfo = pendingUpdate,
           downloadState = updateDownloadState,
+          installState = installState,
           onInstallReady = {
-            val ready = updateDownloadState as? UpdateDownloadState.Ready ?: return@AppUpdateDialog
-            viewModel.dismissUpdateDialog()
-            when (
-              UpdateDownloader.openDownloadedApkOrFallback(
-                context = context,
-                fileUri = ready.fileUri,
-                fallbackUrl = pendingUpdate.apkDownloadUrl,
-              )
-            ) {
-              InstallLaunchResult.OPENED_INSTALLER -> Unit
-              InstallLaunchResult.OPENED_DOWNLOADS -> {
-                showToast(context.getString(R.string.update_open_downloads_hint, ready.fileName))
-              }
-              InstallLaunchResult.OPENED_BROWSER -> {
-                showToast(context.getString(R.string.update_opening_browser))
-              }
-              InstallLaunchResult.FAILED -> {
+            if (UpdateDownloader.hasInstallPermission(context)) {
+              launchUpdateInstall()
+            } else {
+              awaitingInstallPermission = true
+              if (!UpdateDownloader.openUnknownSourcesSettings(context)) {
+                awaitingInstallPermission = false
                 showToast(context.getString(R.string.update_open_failed))
               }
             }
           },
-          onStartOrFallbackDownload = {
-            viewModel.dismissUpdateDialog()
-            if (!GitHubUpdateChecker.openUpdateDownload(context, pendingUpdate.apkDownloadUrl)) {
+          onGrantInstallPermission = {
+            awaitingInstallPermission = true
+            if (!UpdateDownloader.openUnknownSourcesSettings(context)) {
+              awaitingInstallPermission = false
               showToast(context.getString(R.string.update_open_failed))
             }
           },
-          onDismiss = { viewModel.dismissUpdateDialog() },
+          onRetryDownload = {
+            UpdateInstaller.resetState()
+            downloadRetryNonce++
+          },
+          onDismiss = {
+            UpdateInstaller.resetState()
+            viewModel.dismissUpdateDialog()
+          },
         )
       }
 

@@ -9,6 +9,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -52,6 +53,8 @@ import com.example.BuildConfig
 import com.example.R
 import com.example.updater.AppUpdateInfo
 import com.example.updater.UpdateDownloadState
+import com.example.updater.UpdateDownloader
+import com.example.updater.UpdateInstallState
 import com.example.ui.theme.SplashAccentMint
 import com.example.ui.theme.SplashGradientBottom
 import com.example.ui.theme.SplashGradientTop
@@ -282,27 +285,49 @@ fun ExitConfirmationDialog(
 fun AppUpdateDialog(
   updateInfo: AppUpdateInfo,
   downloadState: UpdateDownloadState,
+  installState: UpdateInstallState,
   onInstallReady: () -> Unit,
-  onStartOrFallbackDownload: () -> Unit,
+  onGrantInstallPermission: () -> Unit,
+  onRetryDownload: () -> Unit,
   onDismiss: () -> Unit,
 ) {
-  val isReady = downloadState is UpdateDownloadState.Ready
   val isDownloading = downloadState is UpdateDownloadState.Downloading
-  val isFailed = downloadState is UpdateDownloadState.Failed
+  val isDownloadReady = downloadState is UpdateDownloadState.Ready
+  val isDownloadFailed = downloadState is UpdateDownloadState.Failed
+
+  val isInstalling =
+    installState is UpdateInstallState.Preparing ||
+      installState is UpdateInstallState.WaitingConfirmation ||
+      installState is UpdateInstallState.Installing
+  val needsPermission = installState is UpdateInstallState.NeedsPermission
+  val isBusy = isDownloading || isInstalling
 
   AlertDialog(
-    onDismissRequest = onDismiss,
+    onDismissRequest = { if (!isInstalling) onDismiss() },
     icon = {
       Icon(
-        imageVector = if (isReady) Icons.Rounded.CheckCircle else Icons.Rounded.SystemUpdate,
+        imageVector =
+          if (isDownloadReady && !isInstalling && !needsPermission) {
+            Icons.Rounded.CheckCircle
+          } else {
+            Icons.Rounded.SystemUpdate
+          },
         contentDescription = stringResource(R.string.update_available_title),
-        tint = if (isReady) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.primary,
+        tint =
+          if (isDownloadReady && !isInstalling && !needsPermission) {
+            MaterialTheme.colorScheme.secondary
+          } else {
+            MaterialTheme.colorScheme.primary
+          },
         modifier = Modifier.size(28.dp),
       )
     },
     title = {
       Text(
-        text = stringResource(R.string.update_available_title),
+        text =
+          stringResource(
+            if (isInstalling) R.string.update_installing_title else R.string.update_available_title
+          ),
         style = MaterialTheme.typography.titleLarge,
         textAlign = TextAlign.Center,
       )
@@ -323,75 +348,127 @@ fun AppUpdateDialog(
                 BuildConfig.VERSION_NAME,
                 updateInfo.versionName,
               ),
-            style = MaterialTheme.typography.labelSmall,
+            style = MaterialTheme.typography.labelMedium,
             color = MaterialTheme.colorScheme.onPrimaryContainer,
             modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
           )
         }
-        Text(
-          text =
-            updateInfo.releaseNotes.ifBlank {
-              stringResource(R.string.update_default_notes)
-            },
-          style = MaterialTheme.typography.bodyMedium,
-          color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
 
-        when (downloadState) {
-          is UpdateDownloadState.Downloading -> {
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-              val pct = downloadState.progressPercent
-              Text(
-                text =
-                  if (pct != null) {
-                    stringResource(R.string.update_downloading_progress, pct)
-                  } else {
-                    stringResource(R.string.update_downloading_bg)
-                  },
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.primary,
-              )
-              if (pct != null && pct > 0) {
-                LinearProgressIndicator(
-                  progress = { pct / 100f },
-                  modifier = Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(2.dp)),
-                )
-              } else {
-                LinearProgressIndicator(
-                  modifier = Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(2.dp)),
-                )
-              }
-            }
-          }
-          is UpdateDownloadState.Ready -> {
-            Text(
-              text = stringResource(R.string.update_ready_hint),
-              style = MaterialTheme.typography.labelSmall,
-              color = MaterialTheme.colorScheme.secondary,
+        if (!isInstalling) {
+          Text(
+            text = updateInfo.releaseNotes.ifBlank { stringResource(R.string.update_default_notes) },
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+          )
+        }
+
+        when {
+          installState is UpdateInstallState.Preparing -> {
+            ProgressStatusBlock(
+              label = stringResource(R.string.update_preparing_percent, installState.progressPercent),
+              sizeText = null,
+              progressPercent = installState.progressPercent,
+              accentColor = MaterialTheme.colorScheme.primary,
             )
           }
-          is UpdateDownloadState.Failed -> {
+          installState is UpdateInstallState.WaitingConfirmation -> {
+            ProgressStatusBlock(
+              label = stringResource(R.string.update_waiting_confirm),
+              sizeText = null,
+              progressPercent = null,
+              accentColor = MaterialTheme.colorScheme.primary,
+            )
+          }
+          installState is UpdateInstallState.Installing -> {
+            ProgressStatusBlock(
+              label = stringResource(R.string.update_installing_percent, installState.progressPercent),
+              sizeText = null,
+              progressPercent = installState.progressPercent.takeIf { it > 0 },
+              accentColor = MaterialTheme.colorScheme.secondary,
+            )
+          }
+          installState is UpdateInstallState.NeedsPermission -> {
             Text(
-              text = stringResource(R.string.update_download_failed),
-              style = MaterialTheme.typography.labelSmall,
+              text = stringResource(R.string.update_install_permission_hint),
+              style = MaterialTheme.typography.bodySmall,
+              color = MaterialTheme.colorScheme.primary,
+            )
+          }
+          installState is UpdateInstallState.Cancelled -> {
+            Text(
+              text = stringResource(R.string.update_install_cancelled),
+              style = MaterialTheme.typography.bodySmall,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+          }
+          installState is UpdateInstallState.Failed -> {
+            Text(
+              text = installState.reason?.takeIf { it.isNotBlank() }
+                ?: stringResource(R.string.update_install_failed),
+              style = MaterialTheme.typography.bodySmall,
               color = MaterialTheme.colorScheme.error,
             )
           }
-          UpdateDownloadState.Idle -> Unit
+          downloadState is UpdateDownloadState.Downloading -> {
+            val pct = downloadState.progressPercent
+            val downloadedStr = UpdateDownloader.formatBytesShort(downloadState.downloadedBytes)
+            val totalStr = UpdateDownloader.formatBytesShort(downloadState.totalBytes)
+            val sizeText =
+              when {
+                downloadedStr != null && totalStr != null -> "$downloadedStr / $totalStr"
+                downloadedStr != null -> downloadedStr
+                else -> null
+              }
+            ProgressStatusBlock(
+              label =
+                if (pct != null) {
+                  stringResource(R.string.update_downloading_percent, pct)
+                } else {
+                  stringResource(R.string.update_downloading_simple)
+                },
+              sizeText = sizeText,
+              progressPercent = pct?.takeIf { it > 0 },
+              accentColor = MaterialTheme.colorScheme.primary,
+            )
+          }
+          downloadState is UpdateDownloadState.Ready -> {
+            val totalStr = UpdateDownloader.formatBytesShort(downloadState.totalBytes)
+            Text(
+              text =
+                if (totalStr != null) {
+                  stringResource(R.string.update_ready_hint_size, totalStr)
+                } else {
+                  stringResource(R.string.update_ready_hint)
+                },
+              style = MaterialTheme.typography.bodySmall,
+              color = MaterialTheme.colorScheme.secondary,
+            )
+          }
+          isDownloadFailed -> {
+            Text(
+              text = stringResource(R.string.update_download_failed),
+              style = MaterialTheme.typography.bodySmall,
+              color = MaterialTheme.colorScheme.error,
+            )
+          }
         }
       }
     },
     confirmButton = {
       Button(
         onClick = {
-          if (isReady) onInstallReady() else onStartOrFallbackDownload()
+          when {
+            needsPermission -> onGrantInstallPermission()
+            isDownloadReady -> onInstallReady()
+            isDownloadFailed -> onRetryDownload()
+          }
         },
-        enabled = !isDownloading,
+        enabled = !isBusy && (needsPermission || isDownloadReady || isDownloadFailed),
         modifier = Modifier.height(48.dp).testTag("update_download_button"),
         shape = RoundedCornerShape(12.dp),
       ) {
         Icon(
-          imageVector = if (isReady) Icons.Rounded.SystemUpdate else Icons.Rounded.Download,
+          imageVector = if (isDownloading) Icons.Rounded.Download else Icons.Rounded.SystemUpdate,
           contentDescription = null,
           modifier = Modifier.size(18.dp),
         )
@@ -400,9 +477,10 @@ fun AppUpdateDialog(
           text =
             stringResource(
               when {
-                isReady -> R.string.update_install_now
-                isFailed -> R.string.update_retry_browser
-                isDownloading -> R.string.update_download
+                needsPermission -> R.string.update_grant_permission
+                isInstalling -> R.string.update_installing_label
+                isDownloadReady -> R.string.update_install_now
+                isDownloadFailed -> R.string.update_retry_simple
                 else -> R.string.update_download
               }
             ),
@@ -410,14 +488,57 @@ fun AppUpdateDialog(
       }
     },
     dismissButton = {
-      TextButton(
-        onClick = onDismiss,
-        modifier = Modifier.height(48.dp).testTag("update_later_button"),
-      ) {
-        Text(text = stringResource(R.string.update_later))
+      if (!isInstalling) {
+        TextButton(
+          onClick = onDismiss,
+          modifier = Modifier.height(48.dp).testTag("update_later_button"),
+        ) {
+          Text(text = stringResource(R.string.update_later))
+        }
       }
     },
   )
+}
+
+@Composable
+private fun ProgressStatusBlock(
+  label: String,
+  sizeText: String?,
+  progressPercent: Int?,
+  accentColor: Color,
+) {
+  Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+    Row(
+      modifier = Modifier.fillMaxWidth(),
+      horizontalArrangement = Arrangement.SpaceBetween,
+      verticalAlignment = Alignment.CenterVertically,
+    ) {
+      Text(
+        text = label,
+        style = MaterialTheme.typography.labelMedium,
+        color = accentColor,
+      )
+      if (!sizeText.isNullOrBlank()) {
+        Text(
+          text = sizeText,
+          style = MaterialTheme.typography.labelSmall,
+          color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+      }
+    }
+    if (progressPercent != null) {
+      LinearProgressIndicator(
+        progress = { progressPercent / 100f },
+        color = accentColor,
+        modifier = Modifier.fillMaxWidth().height(5.dp).clip(RoundedCornerShape(3.dp)),
+      )
+    } else {
+      LinearProgressIndicator(
+        color = accentColor,
+        modifier = Modifier.fillMaxWidth().height(5.dp).clip(RoundedCornerShape(3.dp)),
+      )
+    }
+  }
 }
 
 @Composable

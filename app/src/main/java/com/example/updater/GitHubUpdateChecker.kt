@@ -77,8 +77,34 @@ object GitHubUpdateChecker {
       ?: httpsApks.first().downloadUrl
   }
 
+  fun sanitizeReleaseNotes(raw: String): String {
+    if (raw.isBlank()) return ""
+    val cleanedLines =
+      raw
+        .lines()
+        .map { it.trim() }
+        .filter { line ->
+          line.isNotEmpty() &&
+            !line.contains("full changelog", ignoreCase = true) &&
+            !line.equals("## What's Changed", ignoreCase = true) &&
+            !line.equals("### What's Changed", ignoreCase = true) &&
+            !line.equals("## New Contributors", ignoreCase = true)
+        }
+        .map { line ->
+          line
+            .replace(Regex("https?://\\S+"), "")
+            .replace(Regex("\\s+by\\s+@[A-Za-z0-9_-]+\\s+in\\s*$", RegexOption.IGNORE_CASE), "")
+            .replace(Regex("\\s+by\\s+@[A-Za-z0-9_-]+\\s*$", RegexOption.IGNORE_CASE), "")
+            .replace(Regex("github", RegexOption.IGNORE_CASE), "")
+            .replace(Regex("^#+\\s*"), "")
+            .trim()
+        }
+        .filter { it.isNotEmpty() }
+    return cleanedLines.joinToString("\n").take(MAX_NOTES_LENGTH)
+  }
+
   /**
-   * Mengurai respons JSON dari endpoint GitHub Releases (`/releases/latest`).
+   * Mengurai respons JSON dari endpoint rilis terbaru.
    * Mengembalikan null jika rilis adalah draft/prerelease, tidak ada APK HTTPS,
    * atau versinya tidak lebih baru dari [currentVersion].
    */
@@ -110,7 +136,7 @@ object GitHubUpdateChecker {
 
       val apkUrl = selectApkAssetUrl(assets) ?: return null
       val htmlUrl = root.optString("html_url", "").takeIf { it.startsWith("https://", true) }.orEmpty()
-      val notes = root.optString("body", "").trim().take(MAX_NOTES_LENGTH)
+      val notes = sanitizeReleaseNotes(root.optString("body", ""))
       val cleanVersion = tagName.removePrefix("v").removePrefix("V")
 
       AppUpdateInfo(

@@ -54,4 +54,20 @@ class GitHubUpdateCheckerTest {
       listOf(GitHubReleaseAsset("app.apk", "http://example.com/app.apk"))
     assertNull(GitHubUpdateChecker.selectApkAssetUrl(httpOnly))
   }
+
+  @Test
+  fun `sanitizeReleaseNotes strips github links and boilerplate headers`() {
+    val raw =
+      """
+      ## What's Changed
+      * Perbaikan performa scroll by @dev in https://github.com/u/r/pull/12
+      * Tampilan update lebih rapi
+      **Full Changelog**: https://github.com/u/r/compare/v1.0.1...v1.0.2
+      """.trimIndent()
+    val cleaned = GitHubUpdateChecker.sanitizeReleaseNotes(raw)
+    assertFalse(cleaned.contains("github", ignoreCase = true))
+    assertFalse(cleaned.contains("What's Changed", ignoreCase = true))
+    assertTrue(cleaned.contains("Perbaikan performa scroll"))
+    assertTrue(cleaned.contains("Tampilan update lebih rapi"))
+  }
 }

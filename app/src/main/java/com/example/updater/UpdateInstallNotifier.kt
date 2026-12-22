@@ -29,6 +29,7 @@ object UpdateInstallNotifier {
 
   const val CHANNEL_ID = "sgapps_updates"
   private const val NOTIFICATION_ID_UPDATED = 1002
+  private const val NOTIFICATION_ID_INSTALL_PROGRESS = 1003
 
   /**
    * Mengembalikan true hanya bila aplikasi sebelumnya sudah terpasang dengan versionCode valid
@@ -49,7 +50,8 @@ object UpdateInstallNotifier {
     val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     val lastNotifiedCode = prefs.getInt(KEY_LAST_NOTIFIED_CODE, -1)
 
-    UpdateDownloader.clearSavedDownloadState(context)
+    cancelInstallProgressNotification(context)
+    UpdateDownloader.deleteDownloadedApks(context)
 
     prefs.edit()
       .putInt(KEY_LAST_INSTALLED_CODE, currentVersionCode)
@@ -67,7 +69,7 @@ object UpdateInstallNotifier {
   /**
    * Memeriksa apakah aplikasi baru saja diperbarui. Jika ya, mengembalikan nama versi baru
    * sekali saja agar UI dapat menampilkan konfirmasi dalam aplikasi, sekaligus memastikan
-   * notifikasi sistem telah dikirim apabila belum muncul.
+   * notifikasi sistem telah dikirim dan file APK sementara sudah dihapus.
    */
   fun consumePendingUpdateSuccessVersion(
     context: Context,
@@ -77,6 +79,8 @@ object UpdateInstallNotifier {
     val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     val pendingVersion = prefs.getString(KEY_PENDING_IN_APP_VERSION, null)
     if (!pendingVersion.isNullOrBlank()) {
+      cancelInstallProgressNotification(context)
+      UpdateDownloader.deleteDownloadedApks(context)
       prefs.edit().remove(KEY_PENDING_IN_APP_VERSION).apply()
       return pendingVersion
     }
@@ -94,7 +98,8 @@ object UpdateInstallNotifier {
       return null
     }
 
-    UpdateDownloader.clearSavedDownloadState(context)
+    cancelInstallProgressNotification(context)
+    UpdateDownloader.deleteDownloadedApks(context)
     val lastNotifiedCode = prefs.getInt(KEY_LAST_NOTIFIED_CODE, -1)
     val editor =
       prefs.edit()
@@ -110,6 +115,46 @@ object UpdateInstallNotifier {
     return currentVersionName
   }
 
+  fun showInstallProgressNotification(
+    context: Context,
+    versionName: String,
+    progressPercent: Int,
+  ) {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+      val granted =
+        ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) ==
+          PackageManager.PERMISSION_GRANTED
+      if (!granted) return
+    }
+
+    ensureNotificationChannel(context, lowImportance = true)
+    val clampedPct = progressPercent.coerceIn(0, 100)
+
+    val notification =
+      NotificationCompat.Builder(context, CHANNEL_ID)
+        .setSmallIcon(R.drawable.ic_notification_update)
+        .setContentTitle(context.getString(R.string.update_notif_installing_title))
+        .setContentText(
+          context.getString(R.string.update_notif_installing_body, versionName, clampedPct)
+        )
+        .setProgress(100, clampedPct, clampedPct == 0)
+        .setOngoing(true)
+        .setOnlyAlertOnce(true)
+        .setPriority(NotificationCompat.PRIORITY_LOW)
+        .build()
+
+    try {
+      NotificationManagerCompat.from(context).notify(NOTIFICATION_ID_INSTALL_PROGRESS, notification)
+    } catch (_: SecurityException) {
+    }
+  }
+
+  fun cancelInstallProgressNotification(context: Context) {
+    runCatching {
+      NotificationManagerCompat.from(context).cancel(NOTIFICATION_ID_INSTALL_PROGRESS)
+    }
+  }
+
   fun showUpdateSuccessNotification(context: Context, versionName: String): Boolean {
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
       val granted =
@@ -120,7 +165,7 @@ object UpdateInstallNotifier {
       }
     }
 
-    ensureNotificationChannel(context)
+    ensureNotificationChannel(context, lowImportance = false)
 
     val launchIntent =
       Intent(context, MainActivity::class.java).apply {
@@ -156,15 +201,18 @@ object UpdateInstallNotifier {
     }
   }
 
-  private fun ensureNotificationChannel(context: Context) {
+  private fun ensureNotificationChannel(context: Context, lowImportance: Boolean) {
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
       val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
         ?: return
+      if (manager.getNotificationChannel(CHANNEL_ID) != null) return
+      val importance =
+        if (lowImportance) NotificationManager.IMPORTANCE_LOW else NotificationManager.IMPORTANCE_DEFAULT
       val channel =
         NotificationChannel(
           CHANNEL_ID,
           context.getString(R.string.update_notif_channel_name),
-          NotificationManager.IMPORTANCE_DEFAULT,
+          importance,
         ).apply {
           description = context.getString(R.string.update_notif_channel_desc)
         }
