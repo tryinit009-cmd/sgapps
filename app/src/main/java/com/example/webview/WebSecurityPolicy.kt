@@ -146,14 +146,26 @@ object WebSecurityPolicy {
     userAgent: String,
     contentDisposition: String?,
     mimeType: String?,
+    suggestedFileName: String? = null,
   ): EnqueuedDownload? {
     if (!url.startsWith("https://", ignoreCase = true)) {
       return null
     }
-    val fileName = URLUtil.guessFileName(url, contentDisposition, mimeType)
+    val fileName =
+      DownloadFileNameResolver.resolveFileName(
+        url = url,
+        contentDisposition = contentDisposition,
+        mimeType = mimeType,
+        suggestedName = suggestedFileName,
+      )
+    val resolvedMime =
+      DownloadFileNameResolver.mimeTypeForFileName(
+        fileName = fileName,
+        incomingMimeType = mimeType,
+      )
     val request =
       DownloadManager.Request(Uri.parse(url)).apply {
-        setMimeType(mimeType)
+        setMimeType(resolvedMime)
         val cookies = CookieManager.getInstance().getCookie(url)
         if (!cookies.isNullOrBlank()) {
           addRequestHeader("Cookie", cookies)
@@ -169,7 +181,7 @@ object WebSecurityPolicy {
     return try {
       val downloadManager = context.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
       val id = downloadManager.enqueue(request)
-      EnqueuedDownload(downloadId = id, fileName = fileName, mimeType = mimeType)
+      EnqueuedDownload(downloadId = id, fileName = fileName, mimeType = resolvedMime)
     } catch (_: Exception) {
       null
     }

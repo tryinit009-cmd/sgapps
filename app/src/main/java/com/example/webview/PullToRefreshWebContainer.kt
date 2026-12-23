@@ -9,6 +9,7 @@ import android.view.ViewGroup
 import android.webkit.JavascriptInterface
 import android.webkit.WebView
 import android.widget.FrameLayout
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.abs
 
 /**
@@ -23,6 +24,10 @@ class AppWebView(context: Context) : WebView(context) {
   @Volatile private var confirmedTouchSeq: Long = -1L
   @Volatile private var confirmedCanPull: Boolean = false
   @Volatile var hasPageHelpersInstalled: Boolean = false
+
+  private val downloadNamesByUrl = ConcurrentHashMap<String, String>()
+  @Volatile private var lastSuggestedDownloadName: String? = null
+  @Volatile private var lastSuggestedDownloadAtMs: Long = 0L
 
   var onBlobDataReady: ((dataUrl: String, fileName: String, mimeType: String) -> Unit)? = null
   var onBlobDownloadFailed: (() -> Unit)? = null
@@ -42,6 +47,20 @@ class AppWebView(context: Context) : WebView(context) {
       }
 
       @JavascriptInterface
+      fun registerDownloadFileName(url: String?, fileName: String?) {
+        val cleanName = DownloadFileNameResolver.sanitizeFileName(fileName) ?: return
+        if (DownloadFileNameResolver.isPlaceholderFileName(cleanName)) return
+        if (!url.isNullOrBlank()) {
+          if (downloadNamesByUrl.size > 64) {
+            downloadNamesByUrl.clear()
+          }
+          downloadNamesByUrl[url.trim()] = cleanName
+        }
+        lastSuggestedDownloadName = cleanName
+        lastSuggestedDownloadAtMs = System.currentTimeMillis()
+      }
+
+      @JavascriptInterface
       fun onBlobDownloaded(dataUrl: String, fileName: String, mimeType: String) {
         post { onBlobDataReady?.invoke(dataUrl, fileName, mimeType) }
       }
@@ -56,6 +75,19 @@ class AppWebView(context: Context) : WebView(context) {
         post { onThemeColorChanged?.invoke(colorCss) }
       }
     }
+
+  fun consumeSuggestedDownloadName(url: String?): String? {
+    if (!url.isNullOrBlank()) {
+      downloadNamesByUrl.remove(url.trim())?.let { return it }
+    }
+    val recent = lastSuggestedDownloadName
+    val elapsed = System.currentTimeMillis() - lastSuggestedDownloadAtMs
+    if (!recent.isNullOrBlank() && elapsed in 0L..5_000L) {
+      lastSuggestedDownloadName = null
+      return recent
+    }
+    return null
+  }
 
   init {
     // Biarkan default LAYER_TYPE_NONE agar Chromium memakai compositor hardware native tanpa double-buffer
@@ -169,6 +201,53 @@ class AppWebView(context: Context) : WebView(context) {
           }, 150);
         }
         emitThemeColor();
+
+        if (!window.__appDownloadNameHookInstalled) {
+          window.__appDownloadNameHookInstalled = true;
+          function reportDownloadAnchor(el) {
+            try {
+              if (!el || el.tagName !== 'A') return;
+              var dl = el.getAttribute ? el.getAttribute('download') : '';
+              if (!dl && el.download) dl = el.download;
+              var href = el.href || (el.getAttribute ? el.getAttribute('href') : '') || '';
+              if (dl && window.$BRIDGE_NAME && window.$BRIDGE_NAME.registerDownloadFileName) {
+                window.$BRIDGE_NAME.registerDownloadFileName(href, dl);
+              }
+            } catch (_) {}
+          }
+          document.addEventListener('click', function(e) {
+            try {
+              var target = e.target;
+              var anchor = target && target.closest ? target.closest('a[download]') : null;
+              if (anchor) reportDownloadAnchor(anchor);
+            } catch (_) {}
+          }, { passive: true, capture: true });
+
+          try {
+            var origAnchorClick = HTMLAnchorElement.prototype.click;
+            HTMLAnchorElement.prototype.click = function() {
+              reportDownloadAnchor(this);
+              return origAnchorClick.apply(this, arguments);
+            };
+          } catch (_) {}
+
+          try {
+            if (window.URL && typeof window.URL.createObjectURL === 'function') {
+              var origCreateObjectURL = window.URL.createObjectURL;
+              window.URL.createObjectURL = function(obj) {
+                var resultUrl = origCreateObjectURL.apply(this, arguments);
+                try {
+                  if (obj && typeof obj.name === 'string' && obj.name &&
+                      window.$BRIDGE_NAME && window.$BRIDGE_NAME.registerDownloadFileName) {
+                    window.$BRIDGE_NAME.registerDownloadFileName(resultUrl, obj.name);
+                  }
+                } catch (_) {}
+                return resultUrl;
+              };
+            }
+          } catch (_) {}
+        }
+
         if (window.__appScrollDetectorInstalled) return;
         window.__appScrollDetectorInstalled = true;
 

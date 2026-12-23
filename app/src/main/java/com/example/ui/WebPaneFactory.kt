@@ -29,6 +29,7 @@ import android.webkit.WebViewClient
 import android.widget.Toast
 import com.example.R
 import com.example.webview.AppWebView
+import com.example.webview.DownloadFileNameResolver
 import com.example.webview.WebDownloadTracker
 import com.example.webview.WebSecurityPolicy
 import java.io.File
@@ -280,22 +281,51 @@ internal fun handleDownloadRequest(
   showToast: (String) -> Unit,
   onDownloadStarted: () -> Unit = {},
 ) {
+  val suggestedName = webView?.consumeSuggestedDownloadName(url)
+
   if (url.startsWith("blob:https://", ignoreCase = true)) {
-    val guessed = URLUtil.guessFileName(url, contentDisposition, mimeType)
+    val resolvedName =
+      DownloadFileNameResolver.resolveFileName(
+        url = url,
+        contentDisposition = contentDisposition,
+        mimeType = mimeType,
+        suggestedName = suggestedName,
+      )
+    val resolvedMime =
+      DownloadFileNameResolver.mimeTypeForFileName(
+        fileName = resolvedName,
+        incomingMimeType = mimeType,
+      )
     onDownloadStarted()
     WebDownloadTracker.registerPreparingDownload(
-      fileName = guessed,
-      mimeType = mimeType ?: "application/octet-stream",
+      fileName = resolvedName,
+      mimeType = resolvedMime,
     )
-    webView?.downloadHttpsBlob(url, guessed, mimeType ?: "application/octet-stream")
+    webView?.downloadHttpsBlob(url, resolvedName, resolvedMime)
     return
   }
 
   if (url.startsWith("data:", ignoreCase = true)) {
-    val guessed = URLUtil.guessFileName(url, contentDisposition, mimeType)
+    val headerMime =
+      url.substringAfter("data:", missingDelimiterValue = "")
+        .substringBefore(',', missingDelimiterValue = "")
+        .substringBefore(';')
+        .takeIf { it.isNotBlank() }
+        ?: mimeType
+    val resolvedName =
+      DownloadFileNameResolver.resolveFileName(
+        url = url,
+        contentDisposition = contentDisposition,
+        mimeType = headerMime,
+        suggestedName = suggestedName,
+      )
     onDownloadStarted()
-    val trackingId = WebDownloadTracker.registerPreparingDownload(fileName = guessed, mimeType = mimeType)
-    val saved = saveDataUriToDownloads(context, url, mimeType)
+    val trackingId =
+      WebDownloadTracker.registerPreparingDownload(
+        fileName = resolvedName,
+        mimeType = DownloadFileNameResolver.mimeTypeForFileName(resolvedName, headerMime),
+      )
+    val saved = saveDataUriToDownloads(context, url, headerMime, preferredFileName = resolvedName)
     if (saved != null) {
       WebDownloadTracker.completeLocalDownload(
         context = context.applicationContext,
@@ -306,7 +336,7 @@ internal fun handleDownloadRequest(
         totalBytes = saved.sizeBytes,
       )
     } else {
-      WebDownloadTracker.failLocalDownload(trackingId = trackingId, fileName = guessed)
+      WebDownloadTracker.failLocalDownload(trackingId = trackingId, fileName = resolvedName)
       showToast(context.getString(R.string.download_failed))
     }
     return
@@ -325,6 +355,7 @@ internal fun handleDownloadRequest(
       userAgent = userAgent,
       contentDisposition = contentDisposition,
       mimeType = mimeType,
+      suggestedFileName = suggestedName,
     )
   if (enqueued != null) {
     WebDownloadTracker.registerHttpsDownload(
@@ -356,14 +387,19 @@ private fun saveDataUriToDownloads(
     val header = dataUri.substring(5, commaIndex)
     val payload = dataUri.substring(commaIndex + 1)
     val isBase64 = header.contains(";base64", ignoreCase = true)
-    val mimeType = header.substringBefore(';').ifBlank { fallbackMimeType ?: "application/octet-stream" }
-    val ext = MimeTypeMap.getSingleton().getExtensionFromMimeType(mimeType) ?: "bin"
-    val sanitizedPreferred =
-      preferredFileName
-        ?.trim()
-        ?.replace(Regex("[\\\\/:*?\"<>|]"), "_")
-        ?.takeIf { it.isNotBlank() && it != "downloadfile.bin" }
-    val fileName = sanitizedPreferred ?: "download_${System.currentTimeMillis()}.$ext"
+    val rawMime = header.substringBefore(';').ifBlank { fallbackMimeType ?: "application/octet-stream" }
+    val fileName =
+      DownloadFileNameResolver.resolveFileName(
+        url = dataUri,
+        contentDisposition = null,
+        mimeType = rawMime,
+        suggestedName = preferredFileName,
+      )
+    val mimeType =
+      DownloadFileNameResolver.mimeTypeForFileName(
+        fileName = fileName,
+        incomingMimeType = rawMime,
+      )
     val bytes =
       if (isBase64) Base64.decode(payload, Base64.DEFAULT) else Uri.decode(payload).toByteArray()
 
