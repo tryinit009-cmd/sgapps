@@ -105,14 +105,12 @@ fun FloatingNavOverlay(
     val density = LocalDensity.current
     val buttonSizeDp = 48.dp
     val marginDp = 14.dp
-    val initialBottomGapDp = 12.dp
     val menuWidthDp = 186.dp
     val estimatedMenuHeightDp = 314.dp
     val gapDp = 10.dp
 
     val buttonSizePx = with(density) { buttonSizeDp.toPx() }
     val marginPx = with(density) { marginDp.toPx() }
-    val initialBottomGapPx = with(density) { initialBottomGapDp.toPx() }
     val menuWidthPx = with(density) { menuWidthDp.toPx() }
     val menuHeightPx = with(density) { estimatedMenuHeightDp.toPx() }
     val gapPx = with(density) { gapDp.toPx() }
@@ -124,15 +122,16 @@ fun FloatingNavOverlay(
     val minY = marginPx
     val maxX = (maxWidthPx - buttonSizePx - marginPx).coerceAtLeast(minX)
     val maxY = (maxHeightPx - buttonSizePx - marginPx).coerceAtLeast(minY)
+    val defaultCenterY = ((minY + maxY) / 2f).coerceIn(minY, maxY)
 
     var hasUserDragged by remember { mutableStateOf(false) }
     var rawOffsetX by remember { mutableFloatStateOf(maxX) }
-    var rawOffsetY by remember { mutableFloatStateOf((maxY - initialBottomGapPx).coerceIn(minY, maxY)) }
+    var rawOffsetY by remember { mutableFloatStateOf(defaultCenterY) }
 
     // Clamping langsung tanpa LaunchedEffect agar animasi keyboard tidak memicu extra recomposition
     val clampedX = (if (hasUserDragged) rawOffsetX else maxX).coerceIn(minX, maxX)
     val clampedY =
-      (if (hasUserDragged) rawOffsetY else (maxY - initialBottomGapPx)).coerceIn(minY, maxY)
+      (if (hasUserDragged) rawOffsetY else defaultCenterY).coerceIn(minY, maxY)
 
     val latestMinX by rememberUpdatedState(minX)
     val latestMinY by rememberUpdatedState(minY)
@@ -302,8 +301,8 @@ fun FloatingNavOverlay(
             detectDragGestures { change, dragAmount ->
               change.consume()
               if (!hasUserDragged) {
-                rawOffsetX = (latestMaxX).coerceIn(latestMinX, latestMaxX)
-                rawOffsetY = (latestMaxY - initialBottomGapPx).coerceIn(latestMinY, latestMaxY)
+                rawOffsetX = latestMaxX.coerceIn(latestMinX, latestMaxX)
+                rawOffsetY = ((latestMinY + latestMaxY) / 2f).coerceIn(latestMinY, latestMaxY)
                 hasUserDragged = true
               }
               rawOffsetX = (rawOffsetX + dragAmount.x).coerceIn(latestMinX, latestMaxX)
