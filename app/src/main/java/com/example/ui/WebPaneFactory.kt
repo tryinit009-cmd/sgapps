@@ -9,6 +9,7 @@ import android.net.http.SslError
 import android.os.Build
 import android.os.Environment
 import android.os.Message
+import android.os.SystemClock
 import android.provider.MediaStore
 import android.util.Base64
 import android.view.View
@@ -30,6 +31,7 @@ import android.widget.Toast
 import com.example.R
 import com.example.webview.AppWebView
 import com.example.webview.DownloadFileNameResolver
+import com.example.webview.GoogleAccountPreference
 import com.example.webview.WebDownloadTracker
 import com.example.webview.WebSecurityPolicy
 import java.io.File
@@ -87,24 +89,52 @@ internal fun createConfiguredWebView(
 
   webView.webViewClient =
     object : WebViewClient() {
+      private var lastRewriteKey: String? = null
+      private var lastRewriteAtMs: Long = 0L
+
+      private fun maybeRedirectToLastGoogleAccount(targetView: WebView?, url: String): Boolean {
+        val preferred = GoogleAccountPreference.getLastAuthUser(context)
+        if (preferred <= 0) return false
+        val rewritten = GoogleAccountPreference.applyPreferredAuthUser(url, preferred) ?: return false
+        val key = GoogleAccountPreference.rewriteLoopKey(url)
+        val now = SystemClock.elapsedRealtime()
+        if (key != null && key == lastRewriteKey && now - lastRewriteAtMs < 5_000L) {
+          return false
+        }
+        lastRewriteKey = key
+        lastRewriteAtMs = now
+        targetView?.loadUrl(rewritten)
+        return true
+      }
+
       override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
         val url = request?.url?.toString() ?: return false
-        return onUrlIntercepted(url)
+        if (onUrlIntercepted(url)) return true
+        if (request.isForMainFrame) {
+          GoogleAccountPreference.recordFromUrlIfPresent(context, url)
+          if (maybeRedirectToLastGoogleAccount(view, url)) {
+            return true
+          }
+        }
+        return false
       }
 
       override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
         super.onPageStarted(view, url, favicon)
+        GoogleAccountPreference.recordFromUrlIfPresent(context, url)
         webView.hasPageHelpersInstalled = false
         onPageStarted(webView, url)
       }
 
       override fun onPageFinished(view: WebView?, url: String?) {
         super.onPageFinished(view, url)
+        GoogleAccountPreference.recordFromUrlIfPresent(context, url)
         onPageFinished(webView)
       }
 
       override fun doUpdateVisitedHistory(view: WebView?, url: String?, isReload: Boolean) {
         super.doUpdateVisitedHistory(view, url, isReload)
+        GoogleAccountPreference.recordFromUrlIfPresent(context, url)
         onHistoryUpdated(webView)
       }
 
@@ -200,7 +230,11 @@ internal fun createConfiguredWebView(
               val targetUrl = request?.url?.toString() ?: return true
               val intercepted = onUrlIntercepted(targetUrl)
               if (!intercepted) {
-                webView.loadUrl(targetUrl)
+                GoogleAccountPreference.recordFromUrlIfPresent(context, targetUrl)
+                val preferred = GoogleAccountPreference.getLastAuthUser(context)
+                val finalUrl =
+                  GoogleAccountPreference.applyPreferredAuthUser(targetUrl, preferred) ?: targetUrl
+                webView.loadUrl(finalUrl)
               }
               popupView?.post { popupView.destroy() }
               return true
