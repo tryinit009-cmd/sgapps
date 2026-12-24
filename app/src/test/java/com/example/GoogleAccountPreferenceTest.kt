@@ -1,8 +1,10 @@
 package com.example
 
+import com.example.webview.GoogleAccountNavigationAction
 import com.example.webview.GoogleAccountPreference
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class GoogleAccountPreferenceTest {
@@ -42,5 +44,75 @@ class GoogleAccountPreferenceTest {
     assertNull(GoogleAccountPreference.applyPreferredAuthUser("https://drive.google.com/?authuser=2", 4))
     assertNull(GoogleAccountPreference.applyPreferredAuthUser("https://accounts.google.com/ServiceLogin", 3))
     assertNull(GoogleAccountPreference.applyPreferredAuthUser("https://sgapps.ai.studio/", 3))
+  }
+
+  @Test
+  fun allowsSwitchingBackToAccountZeroThroughAccountsFlowWithoutRedirectingBack() {
+    val enterAccounts =
+      GoogleAccountPreference.decideNavigation(
+        url = "https://accounts.google.com/AccountChooser?continue=https://myaccount.google.com/",
+        currentUrl = "https://myaccount.google.com/u/3/",
+        hasUserGesture = true,
+        preferredIndex = 3,
+        isInAccountsFlow = false,
+        alreadyRewrittenHosts = emptySet(),
+      )
+    assertEquals(GoogleAccountNavigationAction.ALLOW_AS_IS, enterAccounts.action)
+    assertTrue(enterAccounts.enterAccountsFlow)
+
+    // Google mengarahkan balik ke URL polos untuk akun pertama (slot 0)
+    val landOnAccountZero =
+      GoogleAccountPreference.decideNavigation(
+        url = "https://myaccount.google.com/",
+        currentUrl = "https://accounts.google.com/AccountChooser",
+        hasUserGesture = false,
+        preferredIndex = 3,
+        isInAccountsFlow = true,
+        alreadyRewrittenHosts = emptySet(),
+      )
+    assertEquals(GoogleAccountNavigationAction.ALLOW_AND_SAVE_INDEX, landOnAccountZero.action)
+    assertEquals(0, landOnAccountZero.indexToSave)
+  }
+
+  @Test
+  fun allowsDirectGestureSwitchToDefaultAccountZeroOnSameGoogleHost() {
+    val switchToZero =
+      GoogleAccountPreference.decideNavigation(
+        url = "https://mail.google.com/mail/",
+        currentUrl = "https://mail.google.com/mail/u/2/#inbox",
+        hasUserGesture = true,
+        preferredIndex = 2,
+        isInAccountsFlow = false,
+        alreadyRewrittenHosts = emptySet(),
+      )
+    assertEquals(GoogleAccountNavigationAction.ALLOW_AND_SAVE_INDEX, switchToZero.action)
+    assertEquals(0, switchToZero.indexToSave)
+  }
+
+  @Test
+  fun rewritesOnlyOncePerHostWhenOpeningGoogleServiceFromOutside() {
+    val firstOpen =
+      GoogleAccountPreference.decideNavigation(
+        url = "https://drive.google.com/",
+        currentUrl = "https://sgapps.ai.studio/",
+        hasUserGesture = true,
+        preferredIndex = 4,
+        isInAccountsFlow = false,
+        alreadyRewrittenHosts = emptySet(),
+      )
+    assertEquals(GoogleAccountNavigationAction.REWRITE_TO_PREFERRED, firstOpen.action)
+    assertEquals("https://drive.google.com/?authuser=4", firstOpen.targetUrl)
+    assertEquals("drive.google.com", firstOpen.markHostRewritten)
+
+    val secondOpenSameHost =
+      GoogleAccountPreference.decideNavigation(
+        url = "https://drive.google.com/",
+        currentUrl = "https://drive.google.com/drive/u/0/",
+        hasUserGesture = false,
+        preferredIndex = 4,
+        isInAccountsFlow = false,
+        alreadyRewrittenHosts = setOf("drive.google.com"),
+      )
+    assertEquals(GoogleAccountNavigationAction.ALLOW_AS_IS, secondOpenSameHost.action)
   }
 }

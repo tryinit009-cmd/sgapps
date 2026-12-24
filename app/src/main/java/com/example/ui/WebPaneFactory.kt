@@ -31,6 +31,7 @@ import android.widget.Toast
 import com.example.R
 import com.example.webview.AppWebView
 import com.example.webview.DownloadFileNameResolver
+import com.example.webview.GoogleAccountNavigationAction
 import com.example.webview.GoogleAccountPreference
 import com.example.webview.WebDownloadTracker
 import com.example.webview.WebSecurityPolicy
@@ -89,52 +90,91 @@ internal fun createConfiguredWebView(
 
   webView.webViewClient =
     object : WebViewClient() {
-      private var lastRewriteKey: String? = null
-      private var lastRewriteAtMs: Long = 0L
+      private val rewrittenHostsInSession = mutableSetOf<String>()
+      private var accountsFlowUntilMs: Long = 0L
 
-      private fun maybeRedirectToLastGoogleAccount(targetView: WebView?, url: String): Boolean {
-        val preferred = GoogleAccountPreference.getLastAuthUser(context)
-        if (preferred <= 0) return false
-        val rewritten = GoogleAccountPreference.applyPreferredAuthUser(url, preferred) ?: return false
-        val key = GoogleAccountPreference.rewriteLoopKey(url)
+      private fun isInAccountsFlow(nowMs: Long = SystemClock.elapsedRealtime()): Boolean {
+        return nowMs < accountsFlowUntilMs
+      }
+
+      private fun markAccountsFlow(nowMs: Long = SystemClock.elapsedRealtime()) {
+        accountsFlowUntilMs = nowMs + GoogleAccountPreference.ACCOUNTS_FLOW_WINDOW_MS
+        rewrittenHostsInSession.clear()
+      }
+
+      private fun handleAccountStateOnUrl(url: String?, isFinished: Boolean) {
+        if (url.isNullOrBlank()) return
         val now = SystemClock.elapsedRealtime()
-        if (key != null && key == lastRewriteKey && now - lastRewriteAtMs < 5_000L) {
-          return false
+        if (GoogleAccountPreference.isAccountsHost(url)) {
+          markAccountsFlow(now)
+          return
         }
-        lastRewriteKey = key
-        lastRewriteAtMs = now
-        targetView?.loadUrl(rewritten)
-        return true
+        val explicitIdx = GoogleAccountPreference.recordFromUrlIfPresent(context, url)
+        if (explicitIdx != null) {
+          accountsFlowUntilMs = 0L
+          return
+        }
+        if (isFinished && isInAccountsFlow(now) && GoogleAccountPreference.isBareGoogleAppUrl(url)) {
+          GoogleAccountPreference.setLastAuthUser(context, 0)
+        }
       }
 
       override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
         val url = request?.url?.toString() ?: return false
         if (onUrlIntercepted(url)) return true
-        if (request.isForMainFrame) {
-          GoogleAccountPreference.recordFromUrlIfPresent(context, url)
-          if (maybeRedirectToLastGoogleAccount(view, url)) {
-            return true
+        if (!request.isForMainFrame) return false
+
+        val now = SystemClock.elapsedRealtime()
+        val decision =
+          GoogleAccountPreference.decideNavigation(
+            url = url,
+            currentUrl = view?.url,
+            hasUserGesture = request.hasGesture(),
+            preferredIndex = GoogleAccountPreference.getLastAuthUser(context),
+            isInAccountsFlow = isInAccountsFlow(now),
+            alreadyRewrittenHosts = rewrittenHostsInSession,
+          )
+
+        if (decision.enterAccountsFlow) {
+          markAccountsFlow(now)
+        } else if (decision.clearAccountsFlow) {
+          accountsFlowUntilMs = 0L
+        }
+
+        return when (decision.action) {
+          GoogleAccountNavigationAction.ALLOW_AS_IS -> false
+          GoogleAccountNavigationAction.ALLOW_AND_SAVE_INDEX -> {
+            decision.indexToSave?.let { GoogleAccountPreference.setLastAuthUser(context, it) }
+            if (decision.indexToSave == 0) {
+              rewrittenHostsInSession.clear()
+            }
+            false
+          }
+          GoogleAccountNavigationAction.REWRITE_TO_PREFERRED -> {
+            val target = decision.targetUrl ?: return false
+            decision.markHostRewritten?.let { rewrittenHostsInSession.add(it) }
+            view?.loadUrl(target)
+            true
           }
         }
-        return false
       }
 
       override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
         super.onPageStarted(view, url, favicon)
-        GoogleAccountPreference.recordFromUrlIfPresent(context, url)
+        handleAccountStateOnUrl(url, isFinished = false)
         webView.hasPageHelpersInstalled = false
         onPageStarted(webView, url)
       }
 
       override fun onPageFinished(view: WebView?, url: String?) {
         super.onPageFinished(view, url)
-        GoogleAccountPreference.recordFromUrlIfPresent(context, url)
+        handleAccountStateOnUrl(url, isFinished = true)
         onPageFinished(webView)
       }
 
       override fun doUpdateVisitedHistory(view: WebView?, url: String?, isReload: Boolean) {
         super.doUpdateVisitedHistory(view, url, isReload)
-        GoogleAccountPreference.recordFromUrlIfPresent(context, url)
+        handleAccountStateOnUrl(url, isFinished = false)
         onHistoryUpdated(webView)
       }
 
@@ -230,10 +270,24 @@ internal fun createConfiguredWebView(
               val targetUrl = request?.url?.toString() ?: return true
               val intercepted = onUrlIntercepted(targetUrl)
               if (!intercepted) {
-                GoogleAccountPreference.recordFromUrlIfPresent(context, targetUrl)
-                val preferred = GoogleAccountPreference.getLastAuthUser(context)
+                val decision =
+                  GoogleAccountPreference.decideNavigation(
+                    url = targetUrl,
+                    currentUrl = webView.url,
+                    hasUserGesture = true,
+                    preferredIndex = GoogleAccountPreference.getLastAuthUser(context),
+                    isInAccountsFlow = false,
+                    alreadyRewrittenHosts = emptySet(),
+                  )
                 val finalUrl =
-                  GoogleAccountPreference.applyPreferredAuthUser(targetUrl, preferred) ?: targetUrl
+                  when (decision.action) {
+                    GoogleAccountNavigationAction.REWRITE_TO_PREFERRED -> decision.targetUrl ?: targetUrl
+                    GoogleAccountNavigationAction.ALLOW_AND_SAVE_INDEX -> {
+                      decision.indexToSave?.let { GoogleAccountPreference.setLastAuthUser(context, it) }
+                      targetUrl
+                    }
+                    GoogleAccountNavigationAction.ALLOW_AS_IS -> targetUrl
+                  }
                 webView.loadUrl(finalUrl)
               }
               popupView?.post { popupView.destroy() }
