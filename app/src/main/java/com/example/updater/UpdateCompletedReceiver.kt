@@ -6,7 +6,8 @@ import android.content.Intent
 
 /**
  * Menerima sinyal sistem Android (MY_PACKAGE_REPLACED) tepat setelah versi baru SGApps
- * selesai dipasang, lalu mengirimkan notifikasi keberhasilan update meskipun aplikasi belum dibuka.
+ * selesai dipasang, lalu menghapus APK sementara dan menandai pop up selesai untuk tampil
+ * saat aplikasi dibuka kembali (tanpa notifikasi sistem).
  */
 class UpdateCompletedReceiver : BroadcastReceiver() {
   override fun onReceive(context: Context?, intent: Intent?) {

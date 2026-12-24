@@ -8,8 +8,13 @@ import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.provider.Settings
-import com.example.R
 import java.io.File
+import java.io.FileOutputStream
+import java.net.HttpURLConnection
+import java.net.URL
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 
 sealed class UpdateDownloadState {
   data object Idle : UpdateDownloadState()
@@ -34,16 +39,19 @@ sealed class UpdateDownloadState {
 }
 
 /**
- * Mengunduh APK pembaruan di latar belakang menggunakan [DownloadManager] ke direktori
- * unduhan khusus aplikasi (tanpa izin penyimpanan luas) dan otomatis membersihkannya
- * setelah instalasi selesai.
+ * Mengunduh APK pembaruan langsung melalui HTTPS ke cache privat aplikasi tanpa memunculkan
+ * notifikasi sistem DownloadManager, serta otomatis membersihkannya setelah instalasi selesai.
  */
 object UpdateDownloader {
   private const val PREFS_NAME = "sgapps_updater"
   private const val KEY_LAST_TAG = "last_tag"
   private const val KEY_LAST_DOWNLOAD_ID = "last_download_id"
   private const val KEY_LAST_FILE_NAME = "last_file_name"
-  private const val APK_MIME_TYPE = "application/vnd.android.package-archive"
+  private const val UPDATES_CACHE_DIR = "updates"
+  private const val MAX_REDIRECTS = 5
+  private const val CONNECT_TIMEOUT_MS = 15_000
+  private const val READ_TIMEOUT_MS = 30_000
+  private const val MIN_VALID_APK_BYTES = 100 * 1024L
 
   fun sanitizeApkFileName(tagName: String): String {
     val cleanTag =
@@ -99,7 +107,7 @@ object UpdateDownloader {
 
   /**
    * Menghapus file APK pembaruan yang tersimpan setelah instalasi selesai
-   * (baik lewat DownloadManager maupun direktori unduhan privat aplikasi & cache).
+   * (termasuk sisa file sementara `.part` dan unduhan DownloadManager versi lama bila ada).
    */
   fun deleteDownloadedApks(context: Context) {
     val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -113,139 +121,198 @@ object UpdateDownloader {
     }
 
     deleteApkFilesInDir(context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS))
-    deleteApkFilesInDir(File(context.cacheDir, "updates"))
+    deleteApkFilesInDir(File(context.cacheDir, UPDATES_CACHE_DIR))
     clearSavedDownloadState(context)
   }
 
   private fun deleteApkFilesInDir(dir: File?) {
     if (dir == null || !dir.exists() || !dir.isDirectory) return
     dir.listFiles()?.forEach { file ->
-      if (file.isFile && file.name.endsWith(".apk", ignoreCase = true)) {
+      if (
+        file.isFile &&
+          (file.name.endsWith(".apk", ignoreCase = true) ||
+            file.name.endsWith(".apk.part", ignoreCase = true))
+      ) {
         runCatching { file.delete() }
       }
     }
   }
 
   /**
-   * Memulai unduhan APK baru atau melanjutkan pantauan unduhan yang sudah berjalan/selesai
-   * untuk [updateInfo.tagName] agar tidak mengunduh dua kali.
+   * Mengecek apakah APK untuk [updateInfo.tagName] sudah tersedia utuh di cache lokal
+   * agar tidak mengunduh ulang.
    */
-  fun startOrResumeDownload(
+  fun findReadyDownload(
     context: Context,
     updateInfo: AppUpdateInfo,
+  ): UpdateDownloadState.Ready? {
+    val fileName = sanitizeApkFileName(updateInfo.tagName)
+    val targetFile = File(File(context.cacheDir, UPDATES_CACHE_DIR), fileName)
+    if (targetFile.isFile && targetFile.length() >= MIN_VALID_APK_BYTES) {
+      return UpdateDownloadState.Ready(
+        downloadId = targetFile.lastModified(),
+        fileUri = Uri.fromFile(targetFile),
+        fileName = fileName,
+        totalBytes = targetFile.length(),
+      )
+    }
+    return null
+  }
+
+  /**
+   * Mengunduh APK secara senyap lewat koneksi HTTPS langsung dengan progres real-time
+   * untuk ditampilkan pada pop up pembaruan tanpa memunculkan notifikasi sistem.
+   */
+  suspend fun downloadApkDirect(
+    context: Context,
+    updateInfo: AppUpdateInfo,
+    onProgress: suspend (UpdateDownloadState.Downloading) -> Unit,
   ): UpdateDownloadState {
     if (!updateInfo.apkDownloadUrl.startsWith("https://", ignoreCase = true)) {
       return UpdateDownloadState.Failed(updateInfo.apkDownloadUrl)
     }
 
-    val dm = context.getSystemService(Context.DOWNLOAD_SERVICE) as? DownloadManager
-      ?: return UpdateDownloadState.Failed(updateInfo.apkDownloadUrl)
+    findReadyDownload(context, updateInfo)?.let { return it }
 
-    val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-    val savedTag = prefs.getString(KEY_LAST_TAG, null)
-    val savedId = prefs.getLong(KEY_LAST_DOWNLOAD_ID, -1L)
+    val updatesDir = File(context.cacheDir, UPDATES_CACHE_DIR).apply { mkdirs() }
+    deleteApkFilesInDir(updatesDir)
     val fileName = sanitizeApkFileName(updateInfo.tagName)
+    val finalFile = File(updatesDir, fileName)
+    val partFile = File(updatesDir, "$fileName.part")
+    val sessionId = System.currentTimeMillis()
 
-    if (savedTag == updateInfo.tagName && savedId > 0L) {
-      val savedName = prefs.getString(KEY_LAST_FILE_NAME, null) ?: fileName
-      val existing = queryDownloadState(context, savedId, updateInfo.apkDownloadUrl, savedName)
-      if (existing is UpdateDownloadState.Downloading || existing is UpdateDownloadState.Ready) {
-        return existing
-      }
-    } else if (savedId > 0L) {
-      deleteDownloadedApks(context)
-    }
+    onProgress(
+      UpdateDownloadState.Downloading(
+        downloadId = sessionId,
+        progressPercent = 0,
+        downloadedBytes = 0L,
+        totalBytes = -1L,
+      )
+    )
 
+    var connection: HttpURLConnection? = null
     return try {
-      val request =
-        DownloadManager.Request(Uri.parse(updateInfo.apkDownloadUrl))
-          .setTitle(context.getString(R.string.update_notif_downloading_title))
-          .setDescription(
-            context.getString(R.string.update_notif_downloading_body, updateInfo.versionName)
-          )
-          .setMimeType(APK_MIME_TYPE)
-          .setAllowedOverMetered(true)
-          .setAllowedOverRoaming(false)
-          .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE)
-
-      val appExtDownloads = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)
-      if (appExtDownloads != null) {
-        deleteApkFilesInDir(appExtDownloads)
-        request.setDestinationInExternalFilesDir(context, Environment.DIRECTORY_DOWNLOADS, fileName)
-      } else {
-        request.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, fileName)
+      connection = openHttpsConnectionWithRedirects(updateInfo.apkDownloadUrl)
+      val responseCode = connection.responseCode
+      if (responseCode !in 200..299) {
+        return UpdateDownloadState.Failed(updateInfo.apkDownloadUrl)
       }
 
-      val newId = dm.enqueue(request)
-      prefs.edit()
-        .putString(KEY_LAST_TAG, updateInfo.tagName)
-        .putLong(KEY_LAST_DOWNLOAD_ID, newId)
-        .putString(KEY_LAST_FILE_NAME, fileName)
-        .apply()
-      UpdateDownloadState.Downloading(downloadId = newId, progressPercent = 0)
-    } catch (_: Exception) {
-      UpdateDownloadState.Failed(updateInfo.apkDownloadUrl)
-    }
-  }
-
-  fun queryDownloadState(
-    context: Context,
-    downloadId: Long,
-    fallbackUrl: String,
-    fallbackFileName: String = "SGApps-update.apk",
-  ): UpdateDownloadState {
-    val dm = context.getSystemService(Context.DOWNLOAD_SERVICE) as? DownloadManager
-      ?: return UpdateDownloadState.Failed(fallbackUrl)
-
-    val query = DownloadManager.Query().setFilterById(downloadId)
-    return try {
-      dm.query(query)?.use { cursor ->
-        if (!cursor.moveToFirst()) {
-          return UpdateDownloadState.Failed(fallbackUrl)
+      val totalBytes =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+          connection.contentLengthLong
+        } else {
+          connection.contentLength.toLong()
         }
-        val statusIdx = cursor.getColumnIndex(DownloadManager.COLUMN_STATUS)
-        val bytesIdx = cursor.getColumnIndex(DownloadManager.COLUMN_BYTES_DOWNLOADED_SO_FAR)
-        val totalIdx = cursor.getColumnIndex(DownloadManager.COLUMN_TOTAL_SIZE_BYTES)
-        val status = if (statusIdx >= 0) cursor.getInt(statusIdx) else DownloadManager.STATUS_FAILED
-        val downloaded = if (bytesIdx >= 0) cursor.getLong(bytesIdx) else 0L
-        val total = if (totalIdx >= 0) cursor.getLong(totalIdx) else -1L
 
-        when (status) {
-          DownloadManager.STATUS_SUCCESSFUL -> {
-            val uri = dm.getUriForDownloadedFile(downloadId)
-            if (uri != null && isUriReadable(context, uri)) {
-              UpdateDownloadState.Ready(
-                downloadId = downloadId,
-                fileUri = uri,
-                fileName = fallbackFileName.ifBlank { "SGApps-update.apk" },
-                totalBytes = total,
-              )
-            } else {
-              UpdateDownloadState.Failed(fallbackUrl)
-            }
-          }
-          DownloadManager.STATUS_PENDING,
-          DownloadManager.STATUS_PAUSED,
-          DownloadManager.STATUS_RUNNING -> {
+      connection.inputStream.use { input ->
+        FileOutputStream(partFile).use { output ->
+          val buffer = ByteArray(64 * 1024)
+          var downloaded = 0L
+          var lastReportedPct = -2
+          var lastReportTimeMs = 0L
+
+          while (true) {
+            currentCoroutineContext().ensureActive()
+            val read = input.read(buffer)
+            if (read == -1) break
+            output.write(buffer, 0, read)
+            downloaded += read
+
             val pct =
-              if (total > 0L) {
-                ((downloaded * 100L) / total).toInt().coerceIn(0, 99)
+              if (totalBytes > 0L) {
+                ((downloaded * 100L) / totalBytes).toInt().coerceIn(0, 99)
               } else {
                 null
               }
-            UpdateDownloadState.Downloading(
-              downloadId = downloadId,
-              progressPercent = pct,
-              downloadedBytes = downloaded.coerceAtLeast(0L),
-              totalBytes = total,
-            )
+            val nowMs = System.currentTimeMillis()
+            if (pct != lastReportedPct || nowMs - lastReportTimeMs >= 150L) {
+              lastReportedPct = pct ?: -1
+              lastReportTimeMs = nowMs
+              onProgress(
+                UpdateDownloadState.Downloading(
+                  downloadId = sessionId,
+                  progressPercent = pct,
+                  downloadedBytes = downloaded,
+                  totalBytes = totalBytes,
+                )
+              )
+            }
           }
-          else -> UpdateDownloadState.Failed(fallbackUrl)
+          output.fd.sync()
         }
-      } ?: UpdateDownloadState.Failed(fallbackUrl)
+      }
+
+      if (!partFile.exists() || partFile.length() < MIN_VALID_APK_BYTES) {
+        runCatching { partFile.delete() }
+        return UpdateDownloadState.Failed(updateInfo.apkDownloadUrl)
+      }
+
+      if (finalFile.exists()) {
+        runCatching { finalFile.delete() }
+      }
+      if (!partFile.renameTo(finalFile)) {
+        partFile.copyTo(finalFile, overwrite = true)
+        runCatching { partFile.delete() }
+      }
+
+      val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+      prefs.edit()
+        .putString(KEY_LAST_TAG, updateInfo.tagName)
+        .putString(KEY_LAST_FILE_NAME, fileName)
+        .remove(KEY_LAST_DOWNLOAD_ID)
+        .apply()
+
+      UpdateDownloadState.Ready(
+        downloadId = sessionId,
+        fileUri = Uri.fromFile(finalFile),
+        fileName = fileName,
+        totalBytes = finalFile.length(),
+      )
+    } catch (e: CancellationException) {
+      runCatching { partFile.delete() }
+      throw e
     } catch (_: Exception) {
-      UpdateDownloadState.Failed(fallbackUrl)
+      runCatching { partFile.delete() }
+      UpdateDownloadState.Failed(updateInfo.apkDownloadUrl)
+    } finally {
+      connection?.disconnect()
     }
+  }
+
+  private fun openHttpsConnectionWithRedirects(initialUrl: String): HttpURLConnection {
+    var currentUrl = initialUrl
+    repeat(MAX_REDIRECTS + 1) {
+      if (!currentUrl.startsWith("https://", ignoreCase = true)) {
+        throw SecurityException("Non-HTTPS redirect blocked")
+      }
+      val conn =
+        (URL(currentUrl).openConnection() as HttpURLConnection).apply {
+          instanceFollowRedirects = false
+          connectTimeout = CONNECT_TIMEOUT_MS
+          readTimeout = READ_TIMEOUT_MS
+          requestMethod = "GET"
+          setRequestProperty("Accept", "application/vnd.android.package-archive,*/*")
+        }
+      val code = conn.responseCode
+      if (
+        code == HttpURLConnection.HTTP_MOVED_TEMP ||
+          code == HttpURLConnection.HTTP_MOVED_PERM ||
+          code == HttpURLConnection.HTTP_SEE_OTHER ||
+          code == 307 ||
+          code == 308
+      ) {
+        val location = conn.getHeaderField("Location")?.trim()
+        conn.disconnect()
+        if (location.isNullOrBlank()) {
+          throw IllegalStateException("Redirect location missing")
+        }
+        currentUrl = URL(URL(currentUrl), location).toString()
+      } else {
+        return conn
+      }
+    }
+    throw IllegalStateException("Too many redirects")
   }
 
   fun formatBytesShort(bytes: Long): String? {
@@ -256,14 +323,6 @@ object UpdateDownloader {
     } else {
       val kb = (bytes / 1024L).coerceAtLeast(1L)
       "$kb KB"
-    }
-  }
-
-  private fun isUriReadable(context: Context, uri: Uri): Boolean {
-    return try {
-      context.contentResolver.openAssetFileDescriptor(uri, "r")?.use { true } ?: false
-    } catch (_: Exception) {
-      false
     }
   }
 }

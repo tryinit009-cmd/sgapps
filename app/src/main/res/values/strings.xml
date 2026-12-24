@@ -41,7 +41,8 @@
     <string name="update_installing_title">Memasang Pembaruan</string>
     <string name="update_available_version">Versi %1$s → %2$s</string>
     <string name="update_default_notes">Versi terbaru aplikasi siap dipasang.</string>
-    <string name="update_download">Mengunduh…</string>
+    <string name="update_action_now">Update</string>
+    <string name="update_downloading_label">Mengunduh…</string>
     <string name="update_later">Nanti</string>
     <string name="update_open_failed">Gagal memulai pembaruan. Coba lagi.</string>
     <string name="update_downloading_simple">Mengunduh pembaruan…</string>
@@ -59,14 +60,6 @@
     <string name="update_install_failed">Pemasangan gagal. Silakan coba lagi.</string>
     <string name="update_retry_simple">Coba Lagi</string>
     <string name="update_download_failed">Unduhan gagal. Periksa koneksi Anda lalu coba lagi.</string>
-    <string name="update_notif_downloading_title">Pembaruan SGApps</string>
-    <string name="update_notif_downloading_body">Mengunduh versi %1$s…</string>
-    <string name="update_notif_installing_title">Memasang Pembaruan SGApps</string>
-    <string name="update_notif_installing_body">Memasang versi %1$s (%2$d%%)…</string>
-    <string name="update_notif_channel_name">Pembaruan Aplikasi</string>
-    <string name="update_notif_channel_desc">Notifikasi status pembaruan SGApps</string>
-    <string name="update_success_notif_title">SGApps Berhasil Diperbarui</string>
-    <string name="update_success_notif_body">Versi %1$s sudah terpasang.</string>
     <string name="update_success_dialog_title">Pembaruan Berhasil</string>
     <string name="update_success_dialog_message">SGApps telah diperbarui ke versi %1$s.</string>
     <string name="update_success_dialog_ok">Selesai</string>

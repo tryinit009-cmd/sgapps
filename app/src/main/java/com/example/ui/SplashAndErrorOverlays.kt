@@ -286,11 +286,13 @@ fun AppUpdateDialog(
   updateInfo: AppUpdateInfo,
   downloadState: UpdateDownloadState,
   installState: UpdateInstallState,
+  onStartUpdate: () -> Unit,
   onInstallReady: () -> Unit,
   onGrantInstallPermission: () -> Unit,
   onRetryDownload: () -> Unit,
   onDismiss: () -> Unit,
 ) {
+  val isIdle = downloadState is UpdateDownloadState.Idle
   val isDownloading = downloadState is UpdateDownloadState.Downloading
   val isDownloadReady = downloadState is UpdateDownloadState.Ready
   val isDownloadFailed = downloadState is UpdateDownloadState.Failed
@@ -461,9 +463,10 @@ fun AppUpdateDialog(
             needsPermission -> onGrantInstallPermission()
             isDownloadReady -> onInstallReady()
             isDownloadFailed -> onRetryDownload()
+            isIdle -> onStartUpdate()
           }
         },
-        enabled = !isBusy && (needsPermission || isDownloadReady || isDownloadFailed),
+        enabled = !isBusy && (needsPermission || isDownloadReady || isDownloadFailed || isIdle),
         modifier = Modifier.height(48.dp).testTag("update_download_button"),
         shape = RoundedCornerShape(12.dp),
       ) {
@@ -479,9 +482,10 @@ fun AppUpdateDialog(
               when {
                 needsPermission -> R.string.update_grant_permission
                 isInstalling -> R.string.update_installing_label
+                isDownloading -> R.string.update_downloading_label
                 isDownloadReady -> R.string.update_install_now
                 isDownloadFailed -> R.string.update_retry_simple
-                else -> R.string.update_download
+                else -> R.string.update_action_now
               }
             ),
         )

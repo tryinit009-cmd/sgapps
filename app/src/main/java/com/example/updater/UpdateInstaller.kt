@@ -9,6 +9,8 @@ import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import java.io.File
+import java.io.FileInputStream
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -31,14 +33,14 @@ sealed class UpdateInstallState {
 
 /**
  * Mengelola instalasi APK langsung memakai [PackageInstaller.Session] disertai laporan progres
- * real-time di UI dan notifikasi sistem, serta pembersihan APK setelah selesai.
+ * real-time hanya di dalam pop up aplikasi (tanpa notifikasi sistem), serta pembersihan APK
+ * otomatis setelah selesai.
  */
 object UpdateInstaller {
   private val _state = MutableStateFlow<UpdateInstallState>(UpdateInstallState.Idle)
   val state: StateFlow<UpdateInstallState> = _state.asStateFlow()
 
   @Volatile private var activeSessionId: Int = -1
-  @Volatile private var activeVersionName: String = ""
   @Volatile private var isCommitted: Boolean = false
   private var activeCallback: PackageInstaller.SessionCallback? = null
 
@@ -47,33 +49,16 @@ object UpdateInstaller {
   }
 
   internal fun onStatusUpdate(
-    context: Context,
+    @Suppress("UNUSED_PARAMETER") context: Context,
     newState: UpdateInstallState,
   ) {
     _state.value = newState
-    when (newState) {
-      is UpdateInstallState.Installing -> {
-        if (activeVersionName.isNotBlank()) {
-          UpdateInstallNotifier.showInstallProgressNotification(
-            context = context,
-            versionName = activeVersionName,
-            progressPercent = newState.progressPercent,
-          )
-        }
-      }
-      is UpdateInstallState.Cancelled,
-      is UpdateInstallState.Failed,
-      UpdateInstallState.Idle -> {
-        UpdateInstallNotifier.cancelInstallProgressNotification(context)
-      }
-      else -> Unit
-    }
   }
 
   fun installApk(
     context: Context,
     fileUri: Uri,
-    versionName: String,
+    @Suppress("UNUSED_PARAMETER") versionName: String,
   ) {
     val appContext = context.applicationContext
     if (!UpdateDownloader.hasInstallPermission(appContext)) {
@@ -84,7 +69,6 @@ object UpdateInstaller {
     val packageInstaller = appContext.packageManager.packageInstaller
     unregisterCallback(packageInstaller)
 
-    activeVersionName = versionName
     isCommitted = false
     _state.value = UpdateInstallState.Preparing(0)
 
@@ -92,8 +76,18 @@ object UpdateInstaller {
     var sessionId = -1
 
     try {
+      val localFile =
+        if (fileUri.scheme == "file" && !fileUri.path.isNullOrBlank()) {
+          File(fileUri.path!!)
+        } else {
+          null
+        }
       val fileSize =
-        appContext.contentResolver.openAssetFileDescriptor(fileUri, "r")?.use { it.length } ?: -1L
+        if (localFile != null && localFile.isFile) {
+          localFile.length()
+        } else {
+          appContext.contentResolver.openAssetFileDescriptor(fileUri, "r")?.use { it.length } ?: -1L
+        }
 
       val params =
         PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL).apply {
@@ -130,7 +124,6 @@ object UpdateInstaller {
             unregisterCallback(packageInstaller)
             if (success) {
               UpdateDownloader.deleteDownloadedApks(appContext)
-              UpdateInstallNotifier.cancelInstallProgressNotification(appContext)
             } else if (
               _state.value !is UpdateInstallState.Cancelled &&
                 _state.value !is UpdateInstallState.Failed
@@ -145,7 +138,14 @@ object UpdateInstaller {
 
       session = packageInstaller.openSession(sessionId)
 
-      appContext.contentResolver.openInputStream(fileUri)?.use { input ->
+      val inputStream =
+        if (localFile != null) {
+          FileInputStream(localFile)
+        } else {
+          appContext.contentResolver.openInputStream(fileUri)
+        }
+
+      inputStream?.use { input ->
         session.openWrite("SGApps.apk", 0L, if (fileSize > 0L) fileSize else -1L).use { output ->
           val buffer = ByteArray(64 * 1024)
           var totalWritten = 0L

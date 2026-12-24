@@ -123,7 +123,7 @@ fun SGAppsScreen(
   var secondaryLastUrl by remember { mutableStateOf(AppConfig.HOME_URL) }
   var lastRendererAutoRecoverMs by remember { mutableLongStateOf(0L) }
   var updateDownloadState by remember { mutableStateOf<UpdateDownloadState>(UpdateDownloadState.Idle) }
-  var downloadRetryNonce by remember { mutableIntStateOf(0) }
+  var updateDownloadJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
   var awaitingInstallPermission by remember { mutableStateOf(false) }
   var notificationPermissionRequested by remember { mutableStateOf(false) }
   val installState by UpdateInstaller.state.collectAsStateWithLifecycle()
@@ -161,9 +161,9 @@ fun SGAppsScreen(
     }
   }
 
-  fun launchUpdateInstall() {
+  fun launchUpdateInstall(readyOverride: UpdateDownloadState.Ready? = null) {
     val update = uiState.availableUpdate ?: return
-    val ready = updateDownloadState as? UpdateDownloadState.Ready ?: return
+    val ready = readyOverride ?: (updateDownloadState as? UpdateDownloadState.Ready) ?: return
     coroutineScope.launch(Dispatchers.IO) {
       UpdateInstaller.installApk(
         context = context.applicationContext,
@@ -173,7 +173,40 @@ fun SGAppsScreen(
     }
   }
 
-  // Deteksi apakah aplikasi baru saja selesai diperbarui (tampilkan konfirmasi & notifikasi)
+  fun startUpdateDownloadAndInstall() {
+    val update = uiState.availableUpdate ?: return
+    if (updateDownloadJob?.isActive == true) return
+    UpdateInstaller.resetState()
+    updateDownloadJob =
+      coroutineScope.launch {
+        val result =
+          withContext(Dispatchers.IO) {
+            UpdateDownloader.downloadApkDirect(
+              context = context.applicationContext,
+              updateInfo = update,
+              onProgress = { progressState ->
+                withContext(Dispatchers.Main.immediate) {
+                  updateDownloadState = progressState
+                }
+              },
+            )
+          }
+        updateDownloadState = result
+        if (result is UpdateDownloadState.Ready) {
+          if (UpdateDownloader.hasInstallPermission(context)) {
+            launchUpdateInstall(readyOverride = result)
+          } else {
+            awaitingInstallPermission = true
+            if (!UpdateDownloader.openUnknownSourcesSettings(context)) {
+              awaitingInstallPermission = false
+              launchUpdateInstall(readyOverride = result)
+            }
+          }
+        }
+      }
+  }
+
+  // Deteksi apakah aplikasi baru saja selesai diperbarui (tampilkan pop up selesai)
   LaunchedEffect(Unit) {
     val updatedVersion =
       withContext(Dispatchers.IO) {
@@ -184,42 +217,23 @@ fun SGAppsScreen(
     }
   }
 
-  // Mulai unduhan APK otomatis saat pembaruan terdeteksi
+  // Cek apakah APK versi terbaru sudah tersimpan di cache lokal; jangan unduh otomatis
+  // sebelum pengguna menekan tombol Update pada pop up.
   val availableUpdate = uiState.availableUpdate
-  LaunchedEffect(availableUpdate?.tagName, downloadRetryNonce) {
+  LaunchedEffect(availableUpdate?.tagName) {
+    updateDownloadJob?.cancel()
+    updateDownloadJob = null
     val update = availableUpdate ?: run {
       updateDownloadState = UpdateDownloadState.Idle
       UpdateInstaller.resetState()
       return@LaunchedEffect
     }
-    if (
-      Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-        !notificationPermissionRequested &&
-        ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) !=
-          PackageManager.PERMISSION_GRANTED
-    ) {
-      notificationPermissionRequested = true
-      notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-    }
-    val expectedFileName = UpdateDownloader.sanitizeApkFileName(update.tagName)
-    var state =
+    UpdateInstaller.resetState()
+    val existingReady =
       withContext(Dispatchers.IO) {
-        UpdateDownloader.startOrResumeDownload(context.applicationContext, update)
+        UpdateDownloader.findReadyDownload(context.applicationContext, update)
       }
-    updateDownloadState = state
-    while (state is UpdateDownloadState.Downloading) {
-      delay(500L)
-      state =
-        withContext(Dispatchers.IO) {
-          UpdateDownloader.queryDownloadState(
-            context = context.applicationContext,
-            downloadId = state.downloadId,
-            fallbackUrl = update.apkDownloadUrl,
-            fallbackFileName = expectedFileName,
-          )
-        }
-      updateDownloadState = state
-    }
+    updateDownloadState = existingReady ?: UpdateDownloadState.Idle
   }
 
   // Fullscreen HTML5 video view state
@@ -764,13 +778,14 @@ fun SGAppsScreen(
         )
       }
 
-      // 5. Notifikasi Update (unduh di latar belakang + pasang langsung 1 ketuk dengan progres jelas)
+      // 5. Pop up Update & Instalasi (tanpa notifikasi sistem)
       val pendingUpdate = uiState.availableUpdate
       if (!uiState.isSplashVisible && pendingUpdate != null) {
         AppUpdateDialog(
           updateInfo = pendingUpdate,
           downloadState = updateDownloadState,
           installState = installState,
+          onStartUpdate = { startUpdateDownloadAndInstall() },
           onInstallReady = {
             if (UpdateDownloader.hasInstallPermission(context)) {
               launchUpdateInstall()
@@ -789,11 +804,13 @@ fun SGAppsScreen(
               showToast(context.getString(R.string.update_open_failed))
             }
           },
-          onRetryDownload = {
-            UpdateInstaller.resetState()
-            downloadRetryNonce++
-          },
+          onRetryDownload = { startUpdateDownloadAndInstall() },
           onDismiss = {
+            updateDownloadJob?.cancel()
+            updateDownloadJob = null
+            if (updateDownloadState is UpdateDownloadState.Downloading) {
+              updateDownloadState = UpdateDownloadState.Idle
+            }
             UpdateInstaller.resetState()
             viewModel.dismissUpdateDialog()
           },
