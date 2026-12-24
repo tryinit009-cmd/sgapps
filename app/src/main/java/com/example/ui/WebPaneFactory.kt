@@ -43,6 +43,7 @@ internal fun createConfiguredWebView(
   context: Context,
   onUrlIntercepted: (String) -> Boolean,
   onPageStarted: (AppWebView, String?) -> Unit,
+  onPageCommitVisible: (AppWebView) -> Unit,
   onPageFinished: (AppWebView) -> Unit,
   onHistoryUpdated: (AppWebView) -> Unit,
   onProgress: (Int) -> Unit,
@@ -57,6 +58,7 @@ internal fun createConfiguredWebView(
   onHideCustomVideoView: () -> Unit,
 ): AppWebView {
   val webView = AppWebView(context)
+  webView.setBackgroundColor(android.graphics.Color.TRANSPARENT)
 
   if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
     webView.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, true)
@@ -164,6 +166,11 @@ internal fun createConfiguredWebView(
         handleAccountStateOnUrl(url, isFinished = false)
         webView.hasPageHelpersInstalled = false
         onPageStarted(webView, url)
+      }
+
+      override fun onPageCommitVisible(view: WebView?, url: String?) {
+        super.onPageCommitVisible(view, url)
+        onPageCommitVisible(webView)
       }
 
       override fun onPageFinished(view: WebView?, url: String?) {

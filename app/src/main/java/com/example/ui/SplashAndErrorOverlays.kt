@@ -1,9 +1,11 @@
 package com.example.ui
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -66,8 +68,13 @@ fun SplashScreenOverlay(
 ) {
   AnimatedVisibility(
     visible = visible,
-    enter = fadeIn(tween(150)),
-    exit = fadeOut(tween(350)),
+    enter = fadeIn(tween(100)),
+    exit =
+      fadeOut(tween(durationMillis = 220, easing = FastOutSlowInEasing)) +
+        scaleOut(
+          targetScale = 1.035f,
+          animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
+        ),
     modifier = modifier,
   ) {
     Box(
@@ -87,7 +94,7 @@ fun SplashScreenOverlay(
         Surface(
           modifier = Modifier.size(108.dp),
           shape = RoundedCornerShape(28.dp),
-          shadowElevation = 18.dp,
+          shadowElevation = 8.dp,
           color = Color.White,
         ) {
           Image(

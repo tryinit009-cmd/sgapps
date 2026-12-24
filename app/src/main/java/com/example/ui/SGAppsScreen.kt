@@ -469,6 +469,9 @@ fun SGAppsScreen(
         }
         viewModel.onPageStarted(paneId, wv.canGoBack(), wv.canGoForward())
       },
+      onPageCommitVisible = { _ ->
+        viewModel.onFirstVisualCommit(paneId)
+      },
       onPageFinished = { wv ->
         if (viewModel.uiState.value.paneState(paneId).errorState == null) {
           wv.installPageHelpers()

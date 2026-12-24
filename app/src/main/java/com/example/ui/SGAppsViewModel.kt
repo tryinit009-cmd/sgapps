@@ -108,6 +108,7 @@ class SGAppsViewModel : ViewModel() {
   private fun checkForAppUpdate() {
     if (!GitHubUpdateChecker.isConfigured()) return
     viewModelScope.launch {
+      delay(AppConfig.UPDATE_CHECK_DELAY_MS)
       val update = GitHubUpdateChecker.checkForUpdate(currentVersion = BuildConfig.VERSION_NAME)
       if (update != null) {
         _uiState.update { it.copy(availableUpdate = update) }
@@ -147,11 +148,19 @@ class SGAppsViewModel : ViewModel() {
     }
   }
 
+  fun onFirstVisualCommit(paneId: PaneId) {
+    if (paneId == PaneId.PRIMARY && !firstLoadSettled) {
+      firstLoadSettled = true
+      tryDismissSplash()
+    }
+  }
+
   fun onProgressChanged(paneId: PaneId, newProgress: Int) {
     val clamped = newProgress.coerceIn(0, 100)
     progressMutable(paneId).value = clamped
     val finished = clamped >= 100
-    if (paneId == PaneId.PRIMARY && finished) {
+    val visualReady = clamped >= 70
+    if (paneId == PaneId.PRIMARY && visualReady) {
       firstLoadSettled = true
     }
     val current = _uiState.value.paneState(paneId)
@@ -163,7 +172,7 @@ class SGAppsViewModel : ViewModel() {
         )
       }
     }
-    if (paneId == PaneId.PRIMARY && finished) {
+    if (paneId == PaneId.PRIMARY && visualReady) {
       tryDismissSplash()
     }
   }

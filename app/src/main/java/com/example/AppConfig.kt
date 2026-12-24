@@ -13,6 +13,7 @@ object AppConfig {
   const val GITHUB_OWNER: String = "tryinit009-cmd"
   const val GITHUB_REPO: String = "sgapps"
   const val BACK_EXIT_WINDOW_MS: Long = 2_000L
-  const val SPLASH_MIN_DURATION_MS: Long = 900L
-  const val SPLASH_MAX_DURATION_MS: Long = 2_600L
+  const val SPLASH_MIN_DURATION_MS: Long = 220L
+  const val SPLASH_MAX_DURATION_MS: Long = 1_200L
+  const val UPDATE_CHECK_DELAY_MS: Long = 2_200L
 }
