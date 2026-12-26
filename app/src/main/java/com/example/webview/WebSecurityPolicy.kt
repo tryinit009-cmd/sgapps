@@ -5,6 +5,7 @@ import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.Bundle
 import android.os.Environment
 import android.webkit.CookieManager
 import android.webkit.URLUtil
@@ -131,6 +132,43 @@ object WebSecurityPolicy {
       false
     } catch (_: SecurityException) {
       false
+    }
+  }
+
+  /**
+   * Membuka URL HTTPS di tab browser penuh (Chrome Custom Tabs bila tersedia, atau browser
+   * eksternal bawaan) agar fitur web berat seperti WebCodecs, ekspor MP4, dan ONNX/SharedArrayBuffer
+   * berjalan penuh tanpa batasan mesin Android System WebView.
+   */
+  fun openInBrowserTab(
+    context: Context,
+    url: String?,
+    toolbarColorArgb: Int? = null,
+  ): Boolean {
+    val cleanUrl = url?.trim().orEmpty()
+    if (!cleanUrl.startsWith("https://", ignoreCase = true)) return false
+    val uri = runCatching { Uri.parse(cleanUrl) }.getOrNull() ?: return false
+
+    val customTabIntent =
+      Intent(Intent.ACTION_VIEW, uri).apply {
+        addCategory(Intent.CATEGORY_BROWSABLE)
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        putExtras(
+          Bundle().apply {
+            putBinder("android.support.customtabs.extra.SESSION", null)
+          }
+        )
+        putExtra("android.support.customtabs.extra.TITLE_VISIBILITY", 1)
+        if (toolbarColorArgb != null) {
+          putExtra("android.support.customtabs.extra.TOOLBAR_COLOR", toolbarColorArgb)
+        }
+      }
+
+    return try {
+      context.startActivity(customTabIntent)
+      true
+    } catch (_: Exception) {
+      openExternalUri(context, cleanUrl)
     }
   }
 

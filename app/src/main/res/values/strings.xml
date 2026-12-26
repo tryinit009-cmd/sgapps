@@ -15,6 +15,7 @@
     <string name="nav_forward">Forward</string>
     <string name="nav_home">Home</string>
     <string name="nav_refresh">Refresh</string>
+    <string name="nav_open_in_browser">Buka di Browser</string>
     <string name="nav_exit">Exit</string>
     <string name="exit_dialog_title">Keluar Aplikasi?</string>
     <string name="exit_dialog_message">Apakah Anda yakin ingin menutup aplikasi ini?</string>
