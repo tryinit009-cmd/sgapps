@@ -36,7 +36,6 @@ import androidx.compose.material.icons.rounded.Apps
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Fullscreen
 import androidx.compose.material.icons.rounded.Home
-import androidx.compose.material.icons.rounded.OpenInBrowser
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.VerticalSplit
 import androidx.compose.material3.HorizontalDivider
@@ -86,7 +85,6 @@ fun FloatingNavOverlay(
   onHome: () -> Unit,
   onRefresh: () -> Unit,
   onToggleSplitScreen: () -> Unit,
-  onOpenInBrowser: () -> Unit,
   onExit: () -> Unit,
   modifier: Modifier = Modifier,
 ) {
@@ -107,8 +105,8 @@ fun FloatingNavOverlay(
     val density = LocalDensity.current
     val buttonSizeDp = 48.dp
     val marginDp = 14.dp
-    val menuWidthDp = 196.dp
-    val estimatedMenuHeightDp = 362.dp
+    val menuWidthDp = 186.dp
+    val estimatedMenuHeightDp = 314.dp
     val gapDp = 10.dp
 
     val buttonSizePx = with(density) { buttonSizeDp.toPx() }
@@ -260,16 +258,6 @@ fun FloatingNavOverlay(
             onClick = {
               onCloseMenu()
               onToggleSplitScreen()
-            },
-          )
-          FloatingMenuActionRow(
-            icon = Icons.Rounded.OpenInBrowser,
-            label = stringResource(R.string.nav_open_in_browser),
-            enabled = true,
-            testTag = "menu_open_browser_button",
-            onClick = {
-              onCloseMenu()
-              onOpenInBrowser()
             },
           )
           HorizontalDivider(

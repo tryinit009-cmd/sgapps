@@ -64,7 +64,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -747,16 +746,6 @@ fun SGAppsScreen(
           onHome = { loadHome(uiState.activePane) },
           onRefresh = { reloadPane(uiState.activePane) },
           onToggleSplitScreen = { viewModel.toggleSplitScreen() },
-          onOpenInBrowser = {
-            val activeUrl =
-              webViewFor(uiState.activePane)
-                ?.url
-                ?.takeIf { it.startsWith("https://", ignoreCase = true) }
-                ?: lastUrlFor(uiState.activePane).ifBlank { AppConfig.HOME_URL }
-            if (!WebSecurityPolicy.openInBrowserTab(context, activeUrl, targetAccent.toArgb())) {
-              showToast(context.getString(R.string.external_app_unavailable))
-            }
-          },
           onExit = { viewModel.requestExitDialog() },
         )
       }
