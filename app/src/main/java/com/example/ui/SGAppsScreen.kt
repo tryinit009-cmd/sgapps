@@ -20,6 +20,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -55,7 +56,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.movableContentOf
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -941,14 +941,20 @@ private fun TopProgressBar(
   modifier: Modifier = Modifier,
 ) {
   val progress by progressFlow.collectAsStateWithLifecycle()
+  val animatedProgress by
+    animateFloatAsState(
+      targetValue = progress / 100f,
+      animationSpec = tween(durationMillis = 140),
+      label = "WebLoadProgress",
+    )
   AnimatedVisibility(
     visible = isLoading && progress in 1..99,
-    enter = fadeIn(),
-    exit = fadeOut(),
+    enter = fadeIn(tween(120)),
+    exit = fadeOut(tween(180)),
     modifier = modifier,
   ) {
     LinearProgressIndicator(
-      progress = { progress / 100f },
+      progress = { animatedProgress },
       modifier = Modifier.fillMaxWidth().height(3.dp).testTag("web_progress_bar"),
       color = color,
       trackColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),

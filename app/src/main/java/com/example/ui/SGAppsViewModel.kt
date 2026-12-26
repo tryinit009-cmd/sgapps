@@ -88,14 +88,16 @@ class SGAppsViewModel : ViewModel() {
   private fun pullMutable(paneId: PaneId): MutableStateFlow<PanePullState> =
     if (paneId == PaneId.PRIMARY) _primaryPull else _secondaryPull
 
-  private var minSplashElapsed = false
+  private var minSplashElapsed = AppConfig.SPLASH_MIN_DURATION_MS <= 0L
   private var firstLoadSettled = false
 
   init {
-    viewModelScope.launch {
-      delay(AppConfig.SPLASH_MIN_DURATION_MS)
-      minSplashElapsed = true
-      tryDismissSplash()
+    if (!minSplashElapsed) {
+      viewModelScope.launch {
+        delay(AppConfig.SPLASH_MIN_DURATION_MS)
+        minSplashElapsed = true
+        tryDismissSplash()
+      }
     }
     viewModelScope.launch {
       delay(AppConfig.SPLASH_MAX_DURATION_MS)
@@ -159,7 +161,7 @@ class SGAppsViewModel : ViewModel() {
     val clamped = newProgress.coerceIn(0, 100)
     progressMutable(paneId).value = clamped
     val finished = clamped >= 100
-    val visualReady = clamped >= 70
+    val visualReady = clamped >= 55
     if (paneId == PaneId.PRIMARY && visualReady) {
       firstLoadSettled = true
     }

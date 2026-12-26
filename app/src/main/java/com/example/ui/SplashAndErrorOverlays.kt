@@ -68,12 +68,12 @@ fun SplashScreenOverlay(
 ) {
   AnimatedVisibility(
     visible = visible,
-    enter = fadeIn(tween(100)),
+    enter = fadeIn(tween(80)),
     exit =
-      fadeOut(tween(durationMillis = 220, easing = FastOutSlowInEasing)) +
+      fadeOut(tween(durationMillis = 180, easing = FastOutSlowInEasing)) +
         scaleOut(
-          targetScale = 1.035f,
-          animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
+          targetScale = 1.03f,
+          animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing),
         ),
     modifier = modifier,
   ) {

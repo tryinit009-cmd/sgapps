@@ -348,13 +348,29 @@ class AppWebView(context: Context) : WebView(context) {
 
         try {
           if (document.head && typeof MutationObserver !== 'undefined') {
-            var observer = new MutationObserver(scheduleThemeEmit);
-            observer.observe(document.head, {
-              childList: true,
-              subtree: true,
-              attributes: true,
-              attributeFilter: ['content']
+            var metaAttrObserver = null;
+            var observedMeta = null;
+            function attachMetaObserver() {
+              var meta = document.querySelector('meta[name="theme-color"]');
+              if (meta === observedMeta) return;
+              if (metaAttrObserver) {
+                metaAttrObserver.disconnect();
+              }
+              observedMeta = meta;
+              if (meta) {
+                metaAttrObserver = new MutationObserver(scheduleThemeEmit);
+                metaAttrObserver.observe(meta, {
+                  attributes: true,
+                  attributeFilter: ['content']
+                });
+              }
+            }
+            attachMetaObserver();
+            var headObserver = new MutationObserver(function() {
+              attachMetaObserver();
+              scheduleThemeEmit();
             });
+            headObserver.observe(document.head, { childList: true, subtree: false });
           }
         } catch (_) {}
       })();

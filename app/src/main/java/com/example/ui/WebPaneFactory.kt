@@ -72,8 +72,6 @@ internal fun createConfiguredWebView(
   webView.settings.apply {
     javaScriptEnabled = true
     domStorageEnabled = true
-    @Suppress("DEPRECATION")
-    databaseEnabled = true
     loadsImagesAutomatically = true
     useWideViewPort = true
     loadWithOverviewMode = true
@@ -86,6 +84,7 @@ internal fun createConfiguredWebView(
     builtInZoomControls = true
     displayZoomControls = false
     cacheMode = WebSettings.LOAD_DEFAULT
+    offscreenPreRaster = true
   }
 
   webView.onThemeColorChanged = onThemeColorChanged
@@ -170,7 +169,9 @@ internal fun createConfiguredWebView(
 
       override fun onPageCommitVisible(view: WebView?, url: String?) {
         super.onPageCommitVisible(view, url)
-        onPageCommitVisible(webView)
+        if (!url.isNullOrBlank() && url.startsWith("https://", ignoreCase = true)) {
+          onPageCommitVisible(webView)
+        }
       }
 
       override fun onPageFinished(view: WebView?, url: String?) {
@@ -229,9 +230,6 @@ internal fun createConfiguredWebView(
     object : WebChromeClient() {
       override fun onProgressChanged(view: WebView?, newProgress: Int) {
         super.onProgressChanged(view, newProgress)
-        if (newProgress >= 85 && !webView.hasPageHelpersInstalled) {
-          webView.installPageHelpers()
-        }
         onProgress(newProgress)
       }
 
